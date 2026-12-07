@@ -60,7 +60,8 @@ Body: simple `key: value` lines (lists as indented `- item`) or one JSON
 object; `#` lines are comments.
 
 - **Dashboard options:** `connector` (name; omit = default), `dirs` (list;
-  `~` expands locally, trailing `/*` = subtree), `basedir`, `sessions` (id
+  `~` expands locally, trailing `/*` = subtree) — `dir` is an alias for a
+  single directory, merged with `dirs` when both appear (spec/016), `basedir`, `sessions` (id
   list → clean pinned widget), `tags` (list; sessions whose note carries
   all), `archived` (true — include archived sessions, hidden by default),
   `layout` (`cards`|`table`), `pageSize`, `title`.

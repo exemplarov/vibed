@@ -11,11 +11,11 @@ a historical checkout). Rendered natively by the **Vibed** plugin via a
 its session ID; state badge shows **Running…** while a reply is streaming or a
 question is pending.
 
-Supported block options: `dirs` (list, or omit for the plugin default),
-`basedir` (optional — relative `dirs` entries resolve against it and cards
-show directories relative to it), `layout: cards|table`, `pageSize` (defaults
-to the plugin's **Items per page** setting), `title`. The body can be simple
-`key: value` lines or JSON.
+Supported block options: `dirs` (list, or omit for the plugin default; `dir:`
+is an alias for a single directory), `basedir` (optional — relative `dirs`
+entries resolve against it and cards show directories relative to it),
+`layout: cards|table`, `pageSize` (defaults to the plugin's **Items per page**
+setting), `title`. The body can be simple `key: value` lines or JSON.
 
 ```vibed
 layout: cards

@@ -551,6 +551,34 @@ const check = async (name, fn) => {
     if (minimal !== "# active filter: is:running") throw new Error(`minimal block wrong: ${minimal}`);
   });
 
+  check("dir: is an alias for dirs: and merges with it (spec/016)", () => {
+    // Both keys in one block: entries merge, deduped, `dirs` first; the
+    // alias never survives as its own key.
+    const merged = parseBlockConfig("dir: ~/a\ndirs:\n  - ~/b\n  - ~/a\nlayout: table");
+    if (JSON.stringify(merged.dirs) !== JSON.stringify(["~/b", "~/a"])) throw new Error(`merge wrong: ${JSON.stringify(merged)}`);
+    if ("dir" in merged) throw new Error("dir must fold into dirs, not survive as its own key");
+    if (merged.layout !== "table") throw new Error("unrelated keys must survive the merge");
+    // dir alone — as a scalar and in list form — takes the same values as dirs.
+    if (JSON.stringify(parseBlockConfig("dir: ~/a").dirs) !== JSON.stringify(["~/a"])) throw new Error("scalar dir wrong");
+    if (JSON.stringify(parseBlockConfig("dir:\n  - a\n  - b").dirs) !== JSON.stringify(["a", "b"])) throw new Error("list-form dir wrong");
+    // JSON bodies get the same treatment.
+    const json = parseBlockConfig('{"dir": "~/a", "dirs": ["~/b"], "layout": "table"}');
+    if (JSON.stringify(json.dirs) !== JSON.stringify(["~/b", "~/a"]) || "dir" in json || json.layout !== "table") {
+      throw new Error(`json alias wrong: ${JSON.stringify(json)}`);
+    }
+    // Blocks without either key are untouched: no `dirs` key appears.
+    if ("dirs" in parseBlockConfig("layout: table")) throw new Error("dirs must stay absent without dir/dirs");
+    if (JSON.stringify(parseBlockConfig("dirs:\n  - x").dirs) !== JSON.stringify(["x"])) throw new Error("plain dirs must be unchanged");
+    // Copy-as-block emits the canonical key, so a dir-only block round-trips.
+    const body = composeVibedBlock({ dirs: parseBlockConfig("dir: ~/a").dirs });
+    if (!body.includes("dirs:\n  - ~/a") || /^dir:/m.test(body)) throw new Error(`canonical block wrong:\n${body}`);
+    // A `dir:` entry counts like `dirs:` everywhere: it leaves pinned-widget
+    // mode and feeds the config-level notices.
+    const dash = new SessionsDashboard(plugin, makeEl("div"), parseBlockConfig("sessions:\n  - ses_1\ndir: ~/a"));
+    if (dash.sessionsOnlyMode()) throw new Error("a dir: entry must leave widget mode like dirs: does");
+    if (JSON.stringify(dash.rawDirEntries()) !== JSON.stringify(["~/a"])) throw new Error("raw entries must include dir:");
+  });
+
   check("analyzeVibedLine classifies key, value, and list positions", () => {
     const keyPos = analyzeVibedLine("conn", 4);
     if (keyPos.kind !== "key" || keyPos.query !== "conn" || keyPos.start !== 0) throw new Error("key position wrong");

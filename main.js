@@ -899,11 +899,13 @@ function parseBlockConfig(source) {
   const text = String(source || "").trim();
   if (!text) return {};
   if (text.startsWith("{")) {
+    let parsed;
     try {
-      return JSON.parse(text);
+      parsed = JSON.parse(text);
     } catch (error) {
       throw new Error(`invalid JSON config: ${error.message}`);
     }
+    return mergeDirAlias(parsed);
   }
   const config = {};
   let currentList = null;
@@ -926,7 +928,20 @@ function parseBlockConfig(source) {
       config[key] = parseConfigValue(value);
     }
   }
-  return config;
+  return mergeDirAlias(config);
+}
+
+// `dir:` is an alias for `dirs:` — the singular reads naturally for one
+// directory (`dir: ~/spaces/my-project`) and takes the same values (a
+// string or a list). Both keys may appear in one block: their entries
+// merge, deduped, `dirs` first. Everything downstream (listing, notices,
+// new-session, copy-as-block, widget mode) reads the canonical `dirs`.
+function mergeDirAlias(config) {
+  if (!isPlainObject(config) || config.dir === undefined) return config;
+  const entries = (value) =>
+    (Array.isArray(value) ? value : [value]).map((entry) => String(entry || "").trim()).filter(Boolean);
+  const { dir, ...rest } = config;
+  return { ...rest, dirs: [...new Set([...entries(rest.dirs), ...entries(dir)])] };
 }
 
 // ---------------------------------------------------------------------------
@@ -942,6 +957,7 @@ function parseBlockConfig(source) {
 const VIBED_BLOCK_KEYS = [
   { key: "connector", detail: "Connector name (e.g. claude, codex-2); omit for the default" },
   { key: "dirs", detail: "Directories to list (list); `~` expands, trailing `/*` = whole subtree" },
+  { key: "dir", detail: "Alias for dirs — one directory (or a list); merges with dirs when both appear" },
   { key: "basedir", detail: "Prefix for relative dirs; cards show paths relative to it" },
   { key: "sessions", detail: "Explicit session ids (list) — renders a clean pinned widget" },
   { key: "tags", detail: "Only sessions whose note carries all of these tags" },
@@ -1082,7 +1098,7 @@ skills:
   - ./skills/analysis
 \`\`\`
 
-**Options:** \`connector\` (name), \`dirs\` (list; \`~\` expands locally, a trailing \`/*\` matches the whole subtree), \`basedir\` (prefix for relative \`dirs\`), \`sessions\` (id list), \`tags\` (list — only sessions whose note carries all of them), \`archived\` (true — include archived sessions, hidden by default), \`layout\` (\`cards\`|\`table\`), \`pageSize\`, \`title\`.
+**Options:** \`connector\` (name), \`dirs\` (list; \`~\` expands locally, a trailing \`/*\` matches the whole subtree; \`dir\` is an alias for a single directory — merged with \`dirs\` when both appear), \`basedir\` (prefix for relative \`dirs\`), \`sessions\` (id list), \`tags\` (list — only sessions whose note carries all of them), \`archived\` (true — include archived sessions, hidden by default), \`layout\` (\`cards\`|\`table\`), \`pageSize\`, \`title\`.
 
 **Session-config keys:** \`model\` (\`provider/model[#variant]\`), \`agent\`, \`permissions\`, \`environment\` (ephemeral — prefill/create-time only, never written to disk); \`skills\`, \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` (desired directory config, installed on consent). Never put secrets in blocks — use OpenCode's \`{env:VAR}\` substitution.
 
@@ -1144,7 +1160,7 @@ dirs:
 \`\`\`
 \`\`\`\`
 
-\`~\` expands to your home folder. A trailing \`/*\` matches the directory **plus everything beneath it** (a whole monorepo in one widget). Without \`dirs\`, the connector's directories from Settings are used.
+\`~\` expands to your home folder. A trailing \`/*\` matches the directory **plus everything beneath it** (a whole monorepo in one widget). Without \`dirs\`, the connector's directories from Settings are used. For a single directory, \`dir: ~/spaces/my-project\` is shorthand — it accepts the same values and merges with \`dirs\` when a block has both.
 
 ### 3. Shape the widget
 
@@ -10915,7 +10931,7 @@ class VibedBlockSuggest extends EditorSuggest {
       push("true", "include archived sessions", "true");
       return items;
     }
-    if (context.kind === "list" && context.key === "dirs") {
+    if (context.kind === "list" && (context.key === "dirs" || context.key === "dir")) {
       const entry = context.connectorName
         ? this.plugin.registry.byName(context.connectorName)
         : this.plugin.registry.defaultConnector();
