@@ -970,7 +970,7 @@ const VIBED_BLOCK_KEYS = [
   { key: "permissions", detail: "Session config: permission rules (JSON), applied at session create" },
   { key: "environment", detail: "Session config: env vars (JSON), applied at session create" },
   { key: "skills", detail: "Session config: skill sources / {id, install} entries (list)" },
-  { key: "mcp", detail: "Session config: desired MCP servers (JSON)" },
+  { key: "mcp", detail: "Session config: desired MCP servers (JSON) — {\"servers\": {name: {…}}}" },
   { key: "commands", detail: "Session config: desired commands (JSON)" },
   { key: "agents", detail: "Session config: desired subagents (JSON)" },
   { key: "providers", detail: "Session config: desired providers (JSON)" },
@@ -1093,14 +1093,14 @@ Session-configuring block — \`model\`/\`agent\` prefill new sessions; the rest
 \`\`\`vibed
 model: zai/glm-5.3
 agent: build
-mcp: {"kangram": {"type": "remote", "url": "https://example.com/mcp"}}
+mcp: {"servers": {"kangram": {"type": "remote", "url": "https://example.com/mcp"}}}
 skills:
   - ./skills/analysis
 \`\`\`
 
 **Options:** \`connector\` (name), \`dirs\` (list; \`~\` expands locally, a trailing \`/*\` matches the whole subtree; \`dir\` is an alias for a single directory — merged with \`dirs\` when both appear), \`basedir\` (prefix for relative \`dirs\`), \`sessions\` (id list), \`tags\` (list — only sessions whose note carries all of them), \`archived\` (true — include archived sessions, hidden by default), \`layout\` (\`cards\`|\`table\`), \`pageSize\`, \`title\`.
 
-**Session-config keys:** \`model\` (\`provider/model[#variant]\`), \`agent\`, \`permissions\`, \`environment\` (ephemeral — prefill/create-time only, never written to disk); \`skills\`, \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` (desired directory config, installed on consent). Never put secrets in blocks — use OpenCode's \`{env:VAR}\` substitution.
+**Session-config keys:** \`model\` (\`provider/model[#variant]\`), \`agent\`, \`permissions\`, \`environment\` (ephemeral — prefill/create-time only, never written to disk); \`skills\`, \`mcp\` (servers under \`servers\`; the unwrapped legacy form is accepted and normalized), \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` (desired directory config, installed on consent). Never put secrets in blocks — use OpenCode's \`{env:VAR}\` substitution.
 
 **Related facts:**
 
@@ -1241,6 +1241,23 @@ agent: build
 - \`permissions\` (JSON) and \`environment\` (JSON) apply at create time only
 
 "Root state" keys — \`skills\`, \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` — declare the **desired directory config**: at session start vibed diffs it against the live OpenCode config and asks for consent before installing anything. Never put secrets in blocks; use OpenCode's \`{env:VAR}\` substitution.
+
+### MCP servers
+
+\`mcp\` declares the MCP servers the directory should have. Its value is OpenCode's own \`mcp\` config object, so every server sits under \`servers\` — each one is either **remote** (a URL) or **local** (a command):
+
+\`\`\`\`yaml
+\`\`\`vibed
+dirs:
+  - ~/spaces/my-project
+mcp: {"servers": {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"}}}
+\`\`\`
+\`\`\`\`
+
+- A remote server takes a \`url\` (optionally \`headers\`); a local one takes a \`command\` list — \`{"type": "local", "command": ["npx", "-y", "@upstash/context7-mcp"], "environment": {"API_KEY": "{env:MY_KEY}"}}\`
+- At session start, servers the directory's config lacks are offered as a consented write to \`.opencode/opencode.json\` — the same gate as every root-state key
+- Servers written directly under \`mcp\` (\`mcp: {"kangram": {…}}\`) are OpenCode's deprecated legacy shape; vibed accepts them and treats them as \`servers\`
+- Once a session is open, the header's **Session environment** button lists the directory's servers with live statuses and connect/disconnect
 
 ## JSON works too
 
@@ -1419,6 +1436,24 @@ function isPlainObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+// A block's `mcp:` value is OpenCode's config `mcp` object: servers live
+// under `servers` (`mcp: {"servers": {"name": {…}}}`). Servers placed
+// directly under `mcp` are OpenCode's legacy shape — the config schema still
+// accepts them, marked deprecated — and vibed's own docs showed only that
+// form until spec/017, so blocks in the vault may be written that way. They
+// are not rejected: the unambiguous case (no `servers` key, every value a
+// server config) is rewritten to the canonical shape, so the gate compares
+// and writes canonical paths instead of offering a legacy key on every
+// start. Other `mcp` sub-keys (`timeout`) pass through untouched.
+function normalizeMcpSnippetValue(value) {
+  if (!isPlainObject(value) || "servers" in value) return value;
+  const entries = Object.values(value);
+  const looksLikeServers =
+    entries.length &&
+    entries.every((entry) => isPlainObject(entry) && ("type" in entry || "command" in entry || "url" in entry));
+  return looksLikeServers ? { servers: value } : value;
+}
+
 // Splits a block's options into the snippet-config shape, or null when the
 // block carries none of the recognized keys (the unchanged-UX case).
 // Malformed skill entries throw — the caller surfaces a Notice.
@@ -1453,7 +1488,7 @@ function extractSnippetSessionConfig(options) {
       }
       if (sources.length) snippet.rootState.skills = sources;
     } else {
-      snippet.rootState[key] = options[key];
+      snippet.rootState[key] = key === "mcp" ? normalizeMcpSnippetValue(options.mcp) : options[key];
     }
   }
   return any ? snippet : null;
@@ -5800,7 +5835,10 @@ function mergePromptHistory(localEntries, transcriptTexts, limit = 100) {
 // /api/mcp replies differ across server generations: released v2 wraps an
 // array ({location, data: [{name, status: {status, error?}}]}), newer builds
 // return a name → status record, possibly without the wrapper. Normalized to
-// [{ name, status, error }], sorted by name.
+// [{ name, status, error, title, integrationID }], sorted by name. `title`
+// is the display name (v2.4+, e.g. "Context7" for `context7`) and
+// `integrationID` links the server to its Integrations API entry — both ""
+// when the server does not send them (spec/017).
 function normalizeMcpList(response) {
   const body =
     response && (Array.isArray(response.data) || isPlainObject(response.data)) ? response.data : response;
@@ -5813,6 +5851,8 @@ function normalizeMcpList(response) {
         name: String(item.name),
         status: String(status.status || (typeof item.status === "string" ? item.status : "") || "unknown"),
         error: String(status.error || item.error || ""),
+        title: String(item.title || ""),
+        integrationID: String(item.integrationID || ""),
       });
     }
   } else if (isPlainObject(body)) {
@@ -5822,6 +5862,8 @@ function normalizeMcpList(response) {
         name,
         status: String(status.status || "unknown"),
         error: String(status.error || ""),
+        title: String(value?.title || ""),
+        integrationID: String(value?.integrationID || ""),
       });
     }
   }
@@ -5856,14 +5898,66 @@ function normalizeSkillList(response) {
 }
 
 // Status labels for the environment popup, mirroring the TUI's MCP sidebar
-// (connected/disabled/failed/needs auth/needs client registration).
+// (connected/pending/disabled/failed/needs auth). `needs_client_registration`
+// is no longer in the server's enum but older servers still emit it.
 const MCP_STATUS_META = {
   connected: { label: "Connected", cls: "connected" },
+  pending: { label: "Connecting…", cls: "pending" },
   disabled: { label: "Disabled", cls: "disabled" },
   failed: { label: "Failed", cls: "failed" },
   needs_auth: { label: "Needs auth", cls: "auth" },
   needs_client_registration: { label: "Needs client ID", cls: "failed" },
 };
+
+// Label + style class for a server status; anything the server adds later
+// renders as its raw text in the muted style instead of breaking the row.
+function mcpStatusMeta(status) {
+  return MCP_STATUS_META[status] || { label: String(status || "unknown"), cls: "unknown" };
+}
+
+// `mcp.status.changed` events carry the location they belong to. A listener
+// bound to a directory is notified only for that directory; one without a
+// directory (a session that has none yet) matches every location, and an
+// event without a location reaches everyone.
+function mcpStatusEventMatches(event, directory) {
+  const at = event?.location?.directory;
+  if (!at || !directory) return true;
+  // Same normalization as resolveDirectories: path.normalize alone keeps a
+  // trailing separator ("/proj/" would not equal "/proj").
+  const norm = (value) => path.normalize(String(value)).replace(/[/\\]+$/, "") || path.sep;
+  return norm(at) === norm(directory);
+}
+
+// Fans `mcp.status.changed` out to open environment popups. Listeners are
+// `{ driver, directory, refresh }`; events from another connector's server
+// never reach a popup opened against this one. Pure — no Obsidian types —
+// so the smoke test can drive it directly (spec/017).
+class McpStatusHub {
+  constructor() {
+    this.listeners = new Set();
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  notify(driver, event) {
+    for (const listener of [...this.listeners]) {
+      if (listener.driver !== driver) continue;
+      if (!mcpStatusEventMatches(event, listener.directory)) continue;
+      try {
+        listener.refresh();
+      } catch (error) {
+        console.error("OpenCode Sessions MCP status listener failed:", error);
+      }
+    }
+  }
+
+  clear() {
+    this.listeners.clear();
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Session chat view. Streams the conversation in real time from the shared
@@ -7632,7 +7726,12 @@ class SessionChatView extends ItemView {
 
   showEnvironment() {
     if (!this.driver?.client) return;
-    new SessionEnvironmentModal(this.app, this.driver.client, this.session?.location?.directory || this.draftDirectory || null).open();
+    new SessionEnvironmentModal(
+      this.app,
+      this.driver.client,
+      this.session?.location?.directory || this.draftDirectory || null,
+      this.driver,
+    ).open();
   }
 
   // Header ⋮ menu: chat actions (Copy ID, Refresh) plus the shared
@@ -10194,16 +10293,21 @@ class SnippetConfigModal extends Modal {
 // Session environment popup (spec/009): what the server exposes for the
 // session's directory — MCP servers with statuses (+ connect/disconnect),
 // slash commands, and skills. Sections degrade independently; every action
-// re-fetches the picture.
+// re-fetches the picture. While open, `mcp.status.changed` events for this
+// driver/location re-fetch the MCP list live (spec/017).
 class SessionEnvironmentModal extends Modal {
-  constructor(app, client, directory) {
+  constructor(app, client, directory, driver = null) {
     super(app);
     this.client = client;
     this.directory = directory || null;
+    this.driver = driver;
     this.mcp = [];
     this.commands = [];
     this.skills = [];
     this.loadFailed = false;
+    this.liveRefreshTimer = null;
+    this.unsubscribeMcp = null;
+    this.actionInFlight = false;
   }
 
   onOpen() {
@@ -10225,7 +10329,43 @@ class SessionEnvironmentModal extends Modal {
     refresh.addEventListener("click", () => this.load());
     this.bodyEl = this.contentEl.createDiv({ cls: "oc-env-body" });
     this.bodyEl.createDiv({ cls: "oc-env-loading", text: "Loading…" });
+    // Live statuses (spec/017): the shared event stream reports every flip;
+    // the popup listens only while it is open, and only for its own server.
+    const hub = this.driver?.plugin?.mcpStatusHub;
+    if (hub) {
+      this.unsubscribeMcp = hub.subscribe({
+        driver: this.driver,
+        directory: this.directory,
+        refresh: () => this.scheduleLiveRefresh(),
+      });
+    }
     this.load();
+  }
+
+  onClose() {
+    if (this.liveRefreshTimer) window.clearTimeout(this.liveRefreshTimer);
+    this.liveRefreshTimer = null;
+    if (this.unsubscribeMcp) this.unsubscribeMcp();
+    this.unsubscribeMcp = null;
+    this.bodyEl = null; // in-flight fetches must not render into a closed modal
+  }
+
+  // Statuses flip in bursts (a server connecting emits several events), so
+  // one re-fetch serves a burst — and never while a connect/disconnect is in
+  // flight: that action re-fetches the whole picture when it ends.
+  scheduleLiveRefresh() {
+    if (this.actionInFlight || this.liveRefreshTimer || !this.bodyEl) return;
+    this.liveRefreshTimer = window.setTimeout(() => {
+      this.liveRefreshTimer = null;
+      this.loadMcp();
+    }, 300);
+  }
+
+  async loadMcp() {
+    const mcp = await this.client.mcpList(this.directory).catch(() => null);
+    if (!this.bodyEl) return; // closed while fetching
+    if (mcp) this.mcp = normalizeMcpList(mcp); // a failed poll keeps the last picture
+    this.renderBody();
   }
 
   async load() {
@@ -10271,8 +10411,13 @@ class SessionEnvironmentModal extends Modal {
     for (const server of this.mcp) {
       const row = section.createDiv({ cls: "oc-env-row" });
       const main = row.createDiv({ cls: "oc-env-row-main" });
-      main.createSpan({ cls: "oc-env-name", text: server.name });
-      const meta = MCP_STATUS_META[server.status] || { label: server.status, cls: "unknown" };
+      // v2.4+ servers carry a display title ("Context7" for `context7`);
+      // the config name stays visible beside it — it is what config files
+      // and the connect/disconnect actions use.
+      const titled = server.title && server.title !== server.name;
+      main.createSpan({ cls: "oc-env-name", text: titled ? server.title : server.name });
+      if (titled) main.createSpan({ cls: "oc-env-item-desc", text: server.name });
+      const meta = mcpStatusMeta(server.status);
       main.createSpan({ cls: `oc-env-status oc-env-status-${meta.cls}`, text: meta.label });
       if (server.error) row.createDiv({ cls: "oc-env-error", text: server.error });
       const action = row.createEl("button", {
@@ -10305,6 +10450,7 @@ class SessionEnvironmentModal extends Modal {
 
   async runMcpAction(server, button) {
     const action = server.status === "connected" ? "disconnect" : "connect";
+    this.actionInFlight = true;
     button.disabled = true;
     button.setText("…");
     try {
@@ -10319,6 +10465,7 @@ class SessionEnvironmentModal extends Modal {
     } catch (error) {
       new Notice(`${server.name}: ${error.message}`);
     }
+    this.actionInFlight = false;
     // Re-fetch: statuses changed (and the row rebuild re-enables buttons).
     await this.load();
   }
@@ -11155,6 +11302,8 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.listeners = new Set();
     // `${connectorId}:${sessionID}` -> Set<listener(event)> for open chat views.
     this.sessionListeners = new Map();
+    // Open environment popups awaiting `mcp.status.changed` (spec/017).
+    this.mcpStatusHub = new McpStatusHub();
     this.listRefreshTimer = null;
     this.pendingSessionRef = null;
     this.pendingDraftDirectory = null;
@@ -11381,6 +11530,7 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.registry?.dispose();
     this.listeners.clear();
     this.sessionListeners.clear();
+    this.mcpStatusHub?.clear();
     if (globalThis.vibed === this.api) delete globalThis.vibed;
   }
 
@@ -11453,6 +11603,12 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     const data = event.data || {};
     if (type === "global.disposed") {
       driver.onServerDisposed();
+      return;
+    }
+    // MCP server status flips are location-scoped, not session-scoped: open
+    // environment popups of the same server refresh their MCP list (spec/017).
+    if (type === "mcp.status.changed") {
+      this.mcpStatusHub.notify(driver, event);
       return;
     }
     const sessionId = data.sessionID || (type === "form.created" ? data.form?.sessionID : undefined);

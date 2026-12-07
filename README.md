@@ -78,7 +78,7 @@ seconds. Very large transcripts (>128 MB) are refused with a clear message.
 - **Jump to latest**: scroll up and a floating button appears above the composer; it counts the messages that arrived while you were away and snaps back to the newest message on click. Sending always jumps back down.
 - **Slash commands**: type `/` in the composer to get the TUI's command menu — filter by name, `↑`/`↓` to move, `Tab`/`Enter` to complete (an exact name sends right away). Commands run server-side via the command endpoint with arguments, multi-line included; unknown `/names` are sent as plain prompts, like the TUI.
 - **Prompt history**: the composer keeps your prompts recallable. `↑`/`↓` walk them TUI-style (from the input's start/end; a manual edit breaks the walk, cycling past the newest restores your draft), and the clock button — or `Ctrl/Cmd+↑` — opens a popup with a filter field listing recent prompts: this window's send attempts (including ones that failed before reaching the server — a missing working directory, an unreachable server) merged with the session's loaded transcript, newest first, deduplicated. A failed send puts the prompt back into the composer instead of dropping it; if you typed something new meanwhile, it stays in history.
-- **Session environment popup**: a header button shows what the server provides for the session's directory — MCP servers with live statuses (connect/disconnect inline, errors shown), slash commands, and skills. Same picture as the TUI sidebar, one Refresh away.
+- **Session environment popup**: a header button shows what the server provides for the session's directory — MCP servers with live statuses (connect/disconnect inline, errors shown, display names where the server has them; statuses update on their own while the popup is open), slash commands, and skills. Same picture as the TUI sidebar, one Refresh away.
 - **Find in chat**: `Ctrl+F` / `Cmd+F` opens a browser-style find bar over the transcript — live match count, all-matches highlighting, `Enter`/`Shift+Enter` (also `F3`, `Cmd/Ctrl+G`) to navigate with wrap-around, `Aa` toggles case sensitivity, `Esc` closes and restores focus. Searches exactly what's on screen: collapsed Thinking / tool Input / Output sections are skipped until you expand them (expanding re-runs the search live), and streaming or newly paged-in messages refresh the results automatically.
 - **Prompt & stop**: send messages to a session and interrupt a running one right from the composer (OpenCode v2 connectors). Sent-but-unprocessed prompts are highlighted (dashed bubble, "Queued"/"Sent" status) and pinned at the bottom of the transcript until the session picks them up — cancel one, recall it back into the composer, or flip it between *steer* (joins the running turn) and *queue* (waits for idle). While a turn runs, a **Queue ⌘↵** button appears beside Send (mirroring `Ctrl/Cmd+Enter`); queued compactions show as cancellable rows too.
 - **New sessions**: the *New OpenCode session* command picks one of your configured directories and starts a draft chat; the server session is created with your first message. Each directory card carries a **⋮ menu** with the working-directory actions — copy path, open in the file manager, open in a terminal — so you can inspect a candidate before picking it.
@@ -205,7 +205,7 @@ dirs:
   - ~/spaces/my-project
 model: zai/glm-5.3
 agent: build
-mcp: {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"}}
+mcp: {"servers": {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"}}}
 skills:
   - ./skills/analysis
   - {"id": "deep-research", "install": "npx skills add owner/repo"}
@@ -214,6 +214,11 @@ skills:
 
 Notes:
 
+- `mcp` is OpenCode's config `mcp` object, so servers sit under `servers`:
+  `mcp: {"servers": {"kangram": {…}}}`. Servers written directly under `mcp`
+  (`mcp: {"kangram": {…}}`) are OpenCode's deprecated legacy shape — still
+  accepted, and vibed treats them as `servers`, so the gate compares and
+  writes the canonical form.
 - Install writes exactly two files in the target directory:
   `.opencode/opencode.json` — deep-merged, user keys never deleted, with
   an `x-vibed` marker tracking what vibed placed — and `.opencode/vibed.json`,

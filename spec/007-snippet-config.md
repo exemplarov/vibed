@@ -61,9 +61,13 @@ are defaults, applied at creation when the selectors hold them).
   (e.g. `npx skills add owner/repo`). `id` is the skill id that
   `GET /api/skill` lists; see §7.
 
-The simple line format gains inline-JSON values (`mcp: {"kangram": …}`,
+The simple line format gains inline-JSON values (`mcp: {"servers": …}`,
 `- {install: "npx …"}`); rich configs can also spell the whole block as a
-JSON object, which the parser already supported.
+JSON object, which the parser already supported. (Erratum, spec/017: the
+canonical shape is `mcp: {"servers": {"name": {…}}}` — servers under
+`servers`, as in the marker example below. The unwrapped form this spec
+showed is OpenCode's deprecated legacy shape; vibed accepts it and
+normalizes it to `servers`.)
 
 Extraction (`extractSnippetSessionConfig`) throws on malformed entries —
 the dashboard's New-session click surfaces that as a Notice.

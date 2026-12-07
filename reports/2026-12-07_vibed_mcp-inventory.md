@@ -43,15 +43,20 @@ generic tool parts), dashboards, settings.
 
 ## 3. Findings
 
-1. **Doc bug — `mcp:` snippet example is the wrong shape.** README :208 and
-   `AGENT_REFERENCE_MD` show `mcp: {"kangram": {"type": "remote", …}}`.
-   The gate writes the value verbatim, but OpenCode's config schema is
-   `mcp.servers.<name>` (verified against the live config chain, key paths
-   only). As documented the server would drop the invalid document and the
-   gate would report the key as still missing — forever. Correct form:
-   `mcp: {"servers": {"kangram": {…}}}` (spec/007's own marker example
-   says `mcp.servers.kangram`). Worth confirming with one gate run, then
-   fixing in README + `AGENT_REFERENCE_MD` + help.
+1. **Doc bug — `mcp:` snippet example shows the deprecated shape.** README
+   :208 and `AGENT_REFERENCE_MD` show `mcp: {"kangram": {"type": "remote", …}}`.
+   The gate writes the value verbatim, but OpenCode's canonical config shape
+   is `mcp.servers.<name>` (verified against the live config chain, key paths
+   only; spec/007's own marker example says `mcp.servers.kangram`). Correct
+   form: `mcp: {"servers": {"kangram": {…}}}`.
+   *Correction (same day, while implementing spec/017):* the first version of
+   this finding called the unwrapped form invalid config that the server
+   drops. That was an inference, and it is wrong — OpenCode's published
+   config schema (`opencode.ai/config.json`) still accepts servers directly
+   under `mcp`, with the entry marked `deprecated`. The real defects are the
+   docs showing only the deprecated shape and a gate that compared and wrote
+   legacy paths (which never match a canonical config). vibed therefore
+   normalizes the legacy shape to `servers` instead of rejecting it.
 2. **List normalizer lags the server.** `normalizeMcpList` keeps only
    `name/status/error`; v2.4.5 also sends `title` (display name, e.g.
    "Context7") and `integrationID`. `MCP_STATUS_META` has no entry for

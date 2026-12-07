@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); } open() {} }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom };`;
+src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -50,6 +50,11 @@ const {
   normalizeSkillList,
   normalizeInboxItem,
   inboxMessageFrom,
+  mcpStatusMeta,
+  mcpStatusEventMatches,
+  McpStatusHub,
+  VIBED_HELP_MD,
+  AGENT_REFERENCE_MD,
 } = require(tmp);
 
 function makeEl(tag, opts = {}) {
@@ -306,7 +311,7 @@ const check = async (name, fn) => {
       model: "zai/glm-5.3#fast",
       permissions: [{ action: "edit", resource: "*", effect: "allow" }],
       environment: { API_SCOPE: "research" },
-      mcp: { kangram: { type: "remote", url: "https://k.example" } },
+      mcp: { servers: { kangram: { type: "remote", url: "https://k.example" } } },
       skills: [
         "./skills/analysis",
         { install: "npx skills add owner/repo" },
@@ -316,7 +321,7 @@ const check = async (name, fn) => {
     if (!snippet) throw new Error("snippet not detected");
     if (snippet.ephemeral.model !== "zai/glm-5.3#fast") throw new Error("ephemeral model lost");
     if (!Array.isArray(snippet.ephemeral.permissions)) throw new Error("permissions lost");
-    if (snippet.rootState.mcp?.kangram?.type !== "remote") throw new Error("root mcp lost");
+    if (snippet.rootState.mcp?.servers?.kangram?.type !== "remote") throw new Error("root mcp lost");
     if (snippet.rootState.skills.join(",") !== "./skills/analysis") throw new Error("skills sources wrong");
     if (snippet.installs.length !== 2) throw new Error("installs wrong");
     if (snippet.installs[1].id !== "deep-research") throw new Error("declared id lost");
@@ -330,6 +335,43 @@ const check = async (name, fn) => {
       threw = true;
     }
     if (!threw) throw new Error("malformed skill entry should throw");
+  });
+
+  check("mcp: snippet normalizes the unwrapped legacy shape to servers (spec/017)", () => {
+    // OpenCode still accepts servers directly under `mcp` (deprecated), and
+    // vibed's docs showed only that form — so it must keep working, rewritten
+    // to the canonical shape the gate compares and writes.
+    const legacy = extractSnippetSessionConfig({
+      mcp: { kangram: { type: "remote", url: "https://k.example" }, ctx: { type: "local", command: ["npx", "x"] } },
+    });
+    const servers = legacy.rootState.mcp.servers;
+    if (!servers || Object.keys(servers).join(",") !== "kangram,ctx") throw new Error("legacy mcp must be wrapped in servers");
+    if (servers.ctx.command.join(" ") !== "npx x") throw new Error("legacy server config must survive the rewrite");
+    if ("kangram" in legacy.rootState.mcp) throw new Error("no server may stay at the top level");
+    // The canonical shape is returned as-is; other `mcp` sub-keys pass through.
+    const canonical = { servers: { kangram: { type: "remote" } } };
+    if (extractSnippetSessionConfig({ mcp: canonical }).rootState.mcp !== canonical) {
+      throw new Error("canonical mcp must pass through untouched");
+    }
+    const other = extractSnippetSessionConfig({ mcp: { timeout: { startup: 5000 } } });
+    if (other.rootState.mcp.timeout.startup !== 5000 || "servers" in other.rootState.mcp) {
+      throw new Error("other mcp sub-keys must pass through untouched");
+    }
+    if (extractSnippetSessionConfig({ mcp: {} }).rootState.mcp === undefined) throw new Error("empty mcp must pass");
+  });
+
+  check("docs agree on the canonical mcp example (spec/017)", () => {
+    // "Three places, one truth" for the block DSL: every `mcp:` example line
+    // (column 0, as fenced blocks show it) must use the `servers` wrapper.
+    for (const [name, text] of [["VIBED_HELP_MD", VIBED_HELP_MD], ["AGENT_REFERENCE_MD", AGENT_REFERENCE_MD]]) {
+      const examples = String(text).match(/^mcp: \{.*$/gm) || [];
+      if (!examples.length) throw new Error(`${name} shows no mcp example`);
+      for (const example of examples) {
+        if (!/^mcp: \{"servers": /.test(example)) throw new Error(`${name} has a non-canonical mcp example: ${example}`);
+      }
+      if (!text.includes("mcp")) throw new Error(`${name} lost its mcp coverage`);
+    }
+    if (!/^### MCP servers$/m.test(VIBED_HELP_MD)) throw new Error("quick-start guide lost its MCP servers section");
   });
 
   check("mergeConfigChain honors precedence; diffRootState is subset-only", () => {
@@ -665,6 +707,81 @@ const check = async (name, fn) => {
     const bare = normalizeMcpList({ three: { status: "connected" } });
     if (bare.length !== 1 || bare[0].status !== "connected") throw new Error("unwrapped record must work");
     if (normalizeMcpList(null).length || normalizeMcpList({}).length) throw new Error("empty inputs must yield []");
+  });
+
+  check("normalizeMcpList keeps title/integrationID; statuses have labels (spec/017)", () => {
+    const live = normalizeMcpList({
+      data: [
+        { name: "context7", status: { status: "connected" }, title: "Context7", integrationID: "mcp_abc" },
+        { name: "zed", status: { status: "pending" } },
+      ],
+    });
+    const context7 = live.find((server) => server.name === "context7");
+    if (context7?.title !== "Context7" || context7.integrationID !== "mcp_abc") throw new Error("title/integrationID lost");
+    const zed = live.find((server) => server.name === "zed");
+    if (zed?.title !== "" || zed.integrationID !== "" || zed.status !== "pending") throw new Error("absent fields must be empty strings");
+    if (mcpStatusMeta("pending").label !== "Connecting…" || mcpStatusMeta("pending").cls !== "pending") {
+      throw new Error("pending status must have its own label and class");
+    }
+    if (mcpStatusMeta("needs_auth").cls !== "auth") throw new Error("existing labels must survive");
+    const future = mcpStatusMeta("some_new_state");
+    if (future.label !== "some_new_state" || future.cls !== "unknown") throw new Error("unknown statuses must fall back");
+  });
+
+  check("McpStatusHub fans events out by driver and location (spec/017)", () => {
+    const hub = new McpStatusHub();
+    const driverA = { connector: { id: "a" } };
+    const driverB = { connector: { id: "b" } };
+    const hits = [];
+    const listen = (driver, directory, tag) =>
+      hub.subscribe({ driver, directory, refresh: () => hits.push(tag) });
+    const stopA = listen(driverA, "/proj", "a:/proj");
+    listen(driverA, null, "a:any");
+    listen(driverB, "/proj", "b:/proj");
+    // Same driver, same directory (trailing slash and `..` normalize equal).
+    hub.notify(driverA, { type: "mcp.status.changed", location: { directory: "/proj/" }, data: { server: "x" } });
+    if (hits.join(",") !== "a:/proj,a:any") throw new Error(`same-driver match wrong: ${hits}`);
+    // Same driver, other directory: only the directory-less listener fires.
+    hits.length = 0;
+    hub.notify(driverA, { location: { directory: "/elsewhere" }, data: { server: "x" } });
+    if (hits.join(",") !== "a:any") throw new Error(`other directory must not reach /proj: ${hits}`);
+    // Another connector's server never reaches this popup, whatever the location.
+    hits.length = 0;
+    hub.notify(driverB, { location: { directory: "/proj" } });
+    if (hits.join(",") !== "b:/proj") throw new Error(`cross-driver leak: ${hits}`);
+    // An event without a location reaches every listener of its driver.
+    hits.length = 0;
+    hub.notify(driverA, { data: { server: "x" } });
+    if (hits.join(",") !== "a:/proj,a:any") throw new Error(`location-less event wrong: ${hits}`);
+    // Unsubscribed listeners are gone; a throwing listener is reported and
+    // does not block the listeners after it.
+    stopA();
+    const errors = [];
+    const originalError = console.error;
+    console.error = (...args) => errors.push(args);
+    try {
+      hub.subscribe({
+        driver: driverA,
+        directory: "/proj",
+        refresh: () => {
+          throw new Error("boom");
+        },
+      });
+      listen(driverA, "/proj", "after-throw");
+      hits.length = 0;
+      hub.notify(driverA, { location: { directory: "/proj/../proj" } });
+      if (hits.join(",") !== "a:any,after-throw") throw new Error(`after unsubscribe wrong: ${hits}`);
+      if (!errors.length) throw new Error("a throwing listener must be reported");
+    } finally {
+      console.error = originalError;
+    }
+    hub.clear();
+    hits.length = 0;
+    hub.notify(driverA, {});
+    if (hits.length) throw new Error("clear() must drop every listener");
+    if (mcpStatusEventMatches({ location: { directory: "/a" } }, "/b") || !mcpStatusEventMatches({}, "/b")) {
+      throw new Error("match helper wrong");
+    }
   });
 
   check("normalizeCommandList and normalizeSkillList normalize wraps", () => {

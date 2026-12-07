@@ -2062,6 +2062,11 @@
   background: color-mix(in srgb, var(--color-yellow) 14%, transparent);
 }
 
+.oc-env-status-pending {
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+}
+
 .oc-env-status-disabled,
 .oc-env-status-unknown {
   color: var(--text-faint);
@@ -2087,6 +2092,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* MCP row: the config name shown beside the server's display title
+   (spec/017). A config key, so monospace like .oc-env-name — but muted,
+   since the title is the row's label. */
+.oc-env-row-main .oc-env-item-desc {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Snippet config diff dialogue (spec/007). Rows show a kind chip, the
