@@ -57,6 +57,9 @@ generic tool parts), dashboards, settings.
    docs showing only the deprecated shape and a gate that compared and wrote
    legacy paths (which never match a canonical config). vibed therefore
    normalizes the legacy shape to `servers` instead of rejecting it.
+   Verified afterwards with a throwaway directory: `GET /api/config` reports
+   a server written directly under `mcp` as `mcp.servers.<name>` — the
+   server normalizes V1 entries, so the gate must normalize the snippet too.
 2. **List normalizer lags the server.** `normalizeMcpList` keeps only
    `name/status/error`; v2.4.5 also sends `title` (display name, e.g.
    "Context7") and `integrationID`. `MCP_STATUS_META` has no entry for

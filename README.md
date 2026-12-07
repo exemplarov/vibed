@@ -216,9 +216,9 @@ Notes:
 
 - `mcp` is OpenCode's config `mcp` object, so servers sit under `servers`:
   `mcp: {"servers": {"kangram": {…}}}`. Servers written directly under `mcp`
-  (`mcp: {"kangram": {…}}`) are OpenCode's deprecated legacy shape — still
-  accepted, and vibed treats them as `servers`, so the gate compares and
-  writes the canonical form.
+  (`mcp: {"kangram": {…}}`) are OpenCode's deprecated V1 shape — still
+  accepted, and OpenCode itself reads them as `servers`. vibed does the
+  same, so the gate compares and writes the canonical form.
 - Install writes exactly two files in the target directory:
   `.opencode/opencode.json` — deep-merged, user keys never deleted, with
   an `x-vibed` marker tracking what vibed placed — and `.opencode/vibed.json`,

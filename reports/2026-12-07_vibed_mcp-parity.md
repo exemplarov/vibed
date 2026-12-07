@@ -35,6 +35,32 @@ Consequences, applied:
 - The inventory report's finding 1 and spec/017 §Problem 3 / §D carry the
   corrected statement.
 
+Why the normalization is needed (verified, not inferred): a throwaway
+directory with `mcp: {"vibed-probe-legacy": {…}}` (no `servers`) in its
+`.opencode/opencode.json` is reported by `GET /api/config` as
+`mcp.servers.vibed-probe-legacy`. The server normalizes V1 entries. vibed's
+consent dialogue compares the block's paths against that report, so without
+the same normalization a legacy-shaped block would never match and would be
+offered for writing on every start — even after consent.
+
+## Key compatibility audit
+
+Question raised: is the block format the same as OpenCode's config format?
+Checked every snippet key against the published V2 config schema
+(`opencode.ai/config.json`), the docs, and Context7.
+
+- No `mcps` key exists; the key is `mcp` and V2 groups servers under
+  `mcp.servers` ("V2 does not place server names directly under `mcp`").
+  `/mcps` is the TUI command for managing servers.
+- All seven root-state keys (`default_agent`, `agents`, `mcp`, `providers`,
+  `commands`, `references`, `skills`) are OpenCode V2 config keys, none
+  deprecated; values are passed through verbatim. The singular
+  `agent`/`command`/`provider`/`reference` are V2's deprecated V1 names.
+- `model`, `agent`, `permissions`, `environment` are session-level values
+  sent to the session API, not config keys.
+- One mismatch, in a hint: `references` was described as "(list)"; OpenCode
+  expects a named map (`{"docs": "../docs"}`). Autocomplete detail fixed.
+
 ## Verification
 
 - `node --check main.js` — ok. `node scripts/dashboard-smoke.js` — 36/36.

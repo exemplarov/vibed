@@ -974,7 +974,7 @@ const VIBED_BLOCK_KEYS = [
   { key: "commands", detail: "Session config: desired commands (JSON)" },
   { key: "agents", detail: "Session config: desired subagents (JSON)" },
   { key: "providers", detail: "Session config: desired providers (JSON)" },
-  { key: "references", detail: "Session config: docs injected into new sessions (list)" },
+  { key: "references", detail: "Session config: named local dirs / Git repos as external context (JSON) — {name: path | {repository, branch}}" },
   { key: "default_agent", detail: "Session config: default agent for the working directory" },
 ];
 
@@ -1256,7 +1256,7 @@ mcp: {"servers": {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"
 
 - A remote server takes a \`url\` (optionally \`headers\`); a local one takes a \`command\` list — \`{"type": "local", "command": ["npx", "-y", "@upstash/context7-mcp"], "environment": {"API_KEY": "{env:MY_KEY}"}}\`
 - At session start, servers the directory's config lacks are offered as a consented write to \`.opencode/opencode.json\` — the same gate as every root-state key
-- Servers written directly under \`mcp\` (\`mcp: {"kangram": {…}}\`) are OpenCode's deprecated legacy shape; vibed accepts them and treats them as \`servers\`
+- Servers written directly under \`mcp\` (\`mcp: {"kangram": {…}}\`) are OpenCode's deprecated V1 shape — OpenCode itself reads them as \`servers\`, and so does vibed
 - Once a session is open, the header's **Session environment** button lists the directory's servers with live statuses and connect/disconnect
 
 ## JSON works too
@@ -1438,13 +1438,16 @@ function isPlainObject(value) {
 
 // A block's `mcp:` value is OpenCode's config `mcp` object: servers live
 // under `servers` (`mcp: {"servers": {"name": {…}}}`). Servers placed
-// directly under `mcp` are OpenCode's legacy shape — the config schema still
+// directly under `mcp` are OpenCode's V1 shape — the config schema still
 // accepts them, marked deprecated — and vibed's own docs showed only that
-// form until spec/017, so blocks in the vault may be written that way. They
-// are not rejected: the unambiguous case (no `servers` key, every value a
-// server config) is rewritten to the canonical shape, so the gate compares
-// and writes canonical paths instead of offering a legacy key on every
-// start. Other `mcp` sub-keys (`timeout`) pass through untouched.
+// form until spec/017, so blocks in the vault may be written that way.
+// They are not rejected, but they cannot be passed through either: the
+// server reports such entries as `mcp.servers.<name>` (verified against
+// `GET /api/config`), so a legacy-shaped snippet would never match the
+// effective config by path and the gate would offer the same write on every
+// start. The unambiguous case (no `servers` key, every value a server
+// config) is rewritten to the canonical shape first. Other `mcp` sub-keys
+// (`timeout`) pass through untouched.
 function normalizeMcpSnippetValue(value) {
   if (!isPlainObject(value) || "servers" in value) return value;
   const entries = Object.values(value);

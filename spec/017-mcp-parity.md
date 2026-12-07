@@ -25,7 +25,8 @@ resources, and vibed-as-MCP-server are separate specs.
    deprecated), but the canonical shape is `mcp.servers.<name>` — what the
    live config chain and spec/007's own marker example use. The gate wrote
    the snippet verbatim, so a legacy-shaped block was diffed and written as
-   legacy paths; against a canonical config those paths never match, and the
+   legacy paths. The server reports even legacy-shaped files as
+   `mcp.servers.<name>` (verified), so those paths never match, and the
    gate kept offering the same write. The quick-start guide, meanwhile, had
    `mcp` only in a prose list — no example, no shape.
 
@@ -73,9 +74,21 @@ config key the actions use). Otherwise the row is unchanged.
   object with no `servers` key whose values are all server configs
   (`type`/`command`/`url` present) is rewritten to `{ servers: {…} }`.
   Blocks already written in the deprecated shape keep working, and the
-  gate compares and writes canonical paths. Anything else passes through
-  untouched: other `mcp` sub-keys (`timeout`) are legal config and the
-  gate's own verify pass reports them.
+  gate compares and writes canonical paths. This is required rather than
+  cosmetic: `GET /api/config` reports a legacy-shaped server as
+  `mcp.servers.<name>` (verified with a throwaway directory), so a
+  legacy-shaped snippet never matches the effective config by path and the
+  gate would offer the same write on every start. Anything else passes
+  through untouched: other `mcp` sub-keys (`timeout`) are legal config and
+  the gate's own verify pass reports them.
+- **Key compatibility audit** (same day): every vibed root-state key
+  (`default_agent`, `agents`, `mcp`, `providers`, `commands`, `references`,
+  `skills`) is an OpenCode V2 config key, none deprecated, with the value
+  passed through verbatim — the singular `agent`/`command`/`provider`/
+  `reference` are V2's deprecated V1 names and are deliberately not used.
+  `model`, `agent`, `permissions`, `environment` are session-level (session
+  API), not config. One hint was wrong: `references` is a named map
+  (`{"docs": "../docs"}`), not a list — the autocomplete detail now says so.
 
 ## Deferred — needs a live check
 
