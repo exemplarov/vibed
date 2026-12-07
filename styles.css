@@ -94,6 +94,18 @@
   color: var(--text-error, #e93147);
 }
 
+/* Notice actions (spec/018): a warning that names a fix carries the
+   button for it — e.g. "OpenCode config not applied" → Sync. */
+.opencode-sessions-notice-action {
+  flex: none;
+  align-self: center;
+  margin-left: 0.25rem;
+  font-size: var(--font-smaller);
+  padding: 0 0.5rem;
+  height: 1.6em;
+  cursor: pointer;
+}
+
 .opencode-sessions-datacore {
   overflow-x: auto;
 }
@@ -2244,4 +2256,155 @@
   padding: 0.5rem 0.75rem;
   font-size: var(--font-smaller);
   margin: 0.5rem 0;
+}
+
+/* OpenCode config sync tool (spec/018). One section per directory: key
+   rows with status chips, then — when out of sync — the file as it is
+   and as it would be, with the blocks of keys that change highlighted. */
+.oc-sync-modal {
+  width: min(56rem, 92vw);
+}
+
+.oc-sync-intro {
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+  margin-bottom: 0.75rem;
+}
+
+.oc-sync-overlap {
+  color: var(--text-warning, #e0ac00);
+  font-size: var(--font-smaller);
+  margin: -0.35rem 0 0.75rem;
+}
+
+.oc-sync-dir {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 0.6rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.oc-sync-dir-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.oc-sync-dir-path {
+  font-size: var(--font-smaller);
+  color: var(--text-normal);
+}
+
+.oc-sync-chip {
+  flex: none;
+  font-size: var(--font-smallest);
+  padding: 0.05rem 0.45rem;
+  border-radius: var(--radius-s);
+  color: var(--text-faint);
+  background: var(--background-modifier-hover);
+}
+
+.oc-sync-chip.is-synced,
+.oc-sync-chip.is-same {
+  color: var(--color-green);
+  background: color-mix(in srgb, var(--color-green) 12%, transparent);
+}
+
+.oc-sync-chip.is-pending,
+.oc-sync-chip.is-replace {
+  color: var(--color-yellow);
+  background: color-mix(in srgb, var(--color-yellow) 14%, transparent);
+}
+
+.oc-sync-chip.is-add {
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+}
+
+.oc-sync-chip.is-error {
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 12%, transparent);
+}
+
+.oc-sync-keys {
+  margin: 0.5rem 0 0;
+}
+
+.oc-sync-key {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.1rem 0;
+  font-size: var(--font-smaller);
+}
+
+.oc-sync-key-name {
+  color: var(--text-normal);
+}
+
+.oc-sync-key-note {
+  color: var(--text-warning, #e0ac00);
+}
+
+.oc-sync-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.oc-sync-col {
+  min-width: 0;
+}
+
+.oc-sync-col-title {
+  font-size: var(--font-smallest);
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.2rem;
+}
+
+.oc-sync-pre {
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+  max-height: 22rem;
+  overflow: auto;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  font-size: var(--font-smaller);
+  line-height: 1.45;
+  user-select: text;
+}
+
+.oc-sync-block.is-changed {
+  background: color-mix(in srgb, var(--color-yellow) 16%, transparent);
+  box-shadow: -0.6rem 0 0 color-mix(in srgb, var(--color-yellow) 16%, transparent),
+    0.6rem 0 0 color-mix(in srgb, var(--color-yellow) 16%, transparent);
+}
+
+.oc-sync-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.oc-sync-apply:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.oc-sync-empty {
+  color: var(--color-red);
+  font-size: var(--font-smaller);
+  margin-top: 0.4rem;
+}
+
+@media (max-width: 40rem) {
+  .oc-sync-diff {
+    grid-template-columns: 1fr;
+  }
 }

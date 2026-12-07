@@ -893,8 +893,70 @@ function parseConfigValue(value) {
   return text;
 }
 
+// Values inside the `opencode:` section target a JSON file, so they parse
+// as JSON whenever they can — `true`, `2000`, `"quoted"`, arrays, objects —
+// and as plain text otherwise (`build`, `zai/glm-5.3`). Quote a value that
+// should stay a string.
+function parseOpenCodeValue(value) {
+  const text = String(value ?? "").trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+// Columns of leading whitespace, a tab counting as four — only the order
+// of indents matters, so any consistent style works.
+function lineIndent(rawLine) {
+  let width = 0;
+  for (const char of /^[ \t]*/.exec(rawLine)[0]) width += char === "\t" ? 4 : 1;
+  return width;
+}
+
+// Parses the lines more indented than `parentIndent` as an object or a
+// list (spec/018). `state.index` walks `lines` and stops at the first
+// line that is not more indented. `key: value` is a scalar; `key:` with
+// nothing after it takes the lines beneath it as a nested block; `- item`
+// lines form a list.
+function parseIndentedValue(lines, state, parentIndent) {
+  const first = lines[state.index];
+  if (first && first.indent > parentIndent && first.text.startsWith("- ")) {
+    const items = [];
+    while (
+      state.index < lines.length &&
+      lines[state.index].indent > parentIndent &&
+      lines[state.index].text.startsWith("- ")
+    ) {
+      items.push(parseOpenCodeValue(lines[state.index].text.slice(2)));
+      state.index += 1;
+    }
+    return items;
+  }
+  const object = {};
+  while (state.index < lines.length && lines[state.index].indent > parentIndent) {
+    const { indent, text } = lines[state.index];
+    state.index += 1;
+    const at = text.indexOf(":");
+    if (at <= 0) continue;
+    const key = text.slice(0, at).trim();
+    const value = text.slice(at + 1).trim();
+    if (!key) continue;
+    if (value !== "") {
+      object[key] = parseOpenCodeValue(value);
+    } else {
+      const next = lines[state.index];
+      object[key] = next && next.indent > indent ? parseIndentedValue(lines, state, indent) : {};
+    }
+  }
+  return object;
+}
+
 // Parses ```vibed block config: a JSON object, or simple
-// "key: value" lines with optional "- item" lists (e.g. dirs).
+// "key: value" lines with optional "- item" lists (e.g. dirs). The one
+// nested form is the `opencode:` section (spec/018): the lines indented
+// beneath it build an OpenCode config object. Indentation matters only
+// there — everywhere else lines are trimmed, as before.
 function parseBlockConfig(source) {
   const text = String(source || "").trim();
   if (!text) return {};
@@ -907,11 +969,19 @@ function parseBlockConfig(source) {
     }
     return mergeDirAlias(parsed);
   }
+  // Meaningful lines with their indent — blanks and `#` comments dropped.
+  const lines = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    lines.push({ indent: lineIndent(rawLine), text: trimmed });
+  }
   const config = {};
   let currentList = null;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
+  const state = { index: 0 };
+  while (state.index < lines.length) {
+    const { indent, text: line } = lines[state.index];
+    state.index += 1;
     if (line.startsWith("- ")) {
       if (currentList) currentList.push(parseConfigValue(line.slice(2)));
       continue;
@@ -920,7 +990,17 @@ function parseBlockConfig(source) {
     if (separator === -1) continue;
     const key = line.slice(0, separator).trim();
     const value = line.slice(separator + 1).trim();
-    if (value === "") {
+    if (key === "opencode" && value === "") {
+      // The lines beneath build the OpenCode config object; a repeated
+      // `opencode:` opener adds to it.
+      const parsed = parseIndentedValue(lines, state, indent);
+      if (Array.isArray(parsed)) {
+        config.opencode = parsed; // reported as a config error downstream
+      } else {
+        config.opencode = Object.assign(isPlainObject(config.opencode) ? config.opencode : {}, parsed);
+      }
+      currentList = null;
+    } else if (value === "") {
       currentList = [];
       config[key] = currentList;
     } else {
@@ -969,13 +1049,14 @@ const VIBED_BLOCK_KEYS = [
   { key: "agent", detail: "Session config: agent used by sessions started from this block" },
   { key: "permissions", detail: "Session config: permission rules (JSON), applied at session create" },
   { key: "environment", detail: "Session config: env vars (JSON), applied at session create" },
+  { key: "opencode", detail: "OpenCode config generator: indented opencode.json keys below — applied via Tools → Sync OpenCode config" },
   { key: "skills", detail: "Session config: skill sources / {id, install} entries (list)" },
-  { key: "mcp", detail: "Session config: desired MCP servers (JSON) — {\"servers\": {name: {…}}}" },
-  { key: "commands", detail: "Session config: desired commands (JSON)" },
-  { key: "agents", detail: "Session config: desired subagents (JSON)" },
-  { key: "providers", detail: "Session config: desired providers (JSON)" },
-  { key: "references", detail: "Session config: named local dirs / Git repos as external context (JSON) — {name: path | {repository, branch}}" },
-  { key: "default_agent", detail: "Session config: default agent for the working directory" },
+  { key: "mcp", detail: "Deprecated — declare it under opencode: instead. Desired MCP servers (JSON) — {\"servers\": {name: {…}}}" },
+  { key: "commands", detail: "Deprecated — declare it under opencode: instead. Desired commands (JSON)" },
+  { key: "agents", detail: "Deprecated — declare it under opencode: instead. Desired subagents (JSON)" },
+  { key: "providers", detail: "Deprecated — declare it under opencode: instead. Desired providers (JSON)" },
+  { key: "references", detail: "Deprecated — declare it under opencode: instead. Named local dirs / Git repos as external context (JSON) — {name: path | {repository, branch}}" },
+  { key: "default_agent", detail: "Deprecated — declare it under opencode: instead. Default agent for the working directory" },
 ];
 
 // `tags:` values arrive as arrays or comma strings — one normalized shape.
@@ -1058,6 +1139,21 @@ function analyzeVibedLine(line, ch) {
   return { kind: "key", key: null, start, end: ch, query: before.slice(start) };
 }
 
+// True when the line at `index` is a direct child of an `opencode:` opener
+// (spec/018): the nearest less-indented line above is that opener. The
+// direct children are OpenCode config keys, a different suggestion set.
+function inOpenCodeSection(lines, index) {
+  const line = lines[index];
+  if (line === undefined || lineIndent(line) === 0) return false;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const text = lines[i].trim();
+    if (!text || text.startsWith("#")) continue;
+    if (lineIndent(lines[i]) >= lineIndent(line)) continue;
+    return /^opencode\s*:\s*$/.test(text);
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Agent reference (spec/008). The canonical vibed-block cheatsheet ships
 // inside the plugin; the "Save AI agent reference" command writes or updates
@@ -1088,19 +1184,30 @@ sessions:
   - ses_abc123def456
 \`\`\`
 
-Session-configuring block — \`model\`/\`agent\` prefill new sessions; the rest declares the desired OpenCode config of the working directory, diffed at session start (the user consents to installs):
+Session-configuring block — \`model\`/\`agent\` prefill new sessions; \`opencode:\` generates the directory's OpenCode config (\`.opencode/opencode.json\`), applied through the dashboard's Tools menu → Sync OpenCode config, never silently:
 
 \`\`\`vibed
 model: zai/glm-5.3
 agent: build
-mcp: {"servers": {"kangram": {"type": "remote", "url": "https://example.com/mcp"}}}
+opencode:
+  mcp:
+    servers:
+      kangram:
+        type: remote
+        url: https://example.com/mcp
+  instructions:
+    - AGENTS.md
 skills:
   - ./skills/analysis
 \`\`\`
 
 **Options:** \`connector\` (name), \`dirs\` (list; \`~\` expands locally, a trailing \`/*\` matches the whole subtree; \`dir\` is an alias for a single directory — merged with \`dirs\` when both appear), \`basedir\` (prefix for relative \`dirs\`), \`sessions\` (id list), \`tags\` (list — only sessions whose note carries all of them), \`archived\` (true — include archived sessions, hidden by default), \`layout\` (\`cards\`|\`table\`), \`pageSize\`, \`title\`.
 
-**Session-config keys:** \`model\` (\`provider/model[#variant]\`), \`agent\`, \`permissions\`, \`environment\` (ephemeral — prefill/create-time only, never written to disk); \`skills\`, \`mcp\` (servers under \`servers\`; the unwrapped legacy form is accepted and normalized), \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` (desired directory config, installed on consent). Never put secrets in blocks — use OpenCode's \`{env:VAR}\` substitution.
+**Session-config keys:** \`model\` (\`provider/model[#variant]\`), \`agent\`, \`permissions\`, \`environment\` (ephemeral — prefill/create-time only, never written to disk); \`opencode\` (an OpenCode config object: any \`opencode.json\` key, written indented beneath \`opencode:\`; values parse as JSON when they can and as text otherwise; the sync tool replaces each declared top-level key in the file and keeps every other key); \`skills\` (skill sources, or \`{id, install}\` entries that run installers on consent). Deprecated — declare them under \`opencode:\` instead — \`mcp\` (servers under \`servers\`; the unwrapped legacy form is accepted and normalized), \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\`: still applied by the session-start consent dialogue. Never put secrets in blocks — use OpenCode's \`{env:VAR}\` substitution. The deprecated per-key form, for reference:
+
+\`\`\`vibed
+mcp: {"servers": {"kangram": {"type": "remote", "url": "https://example.com/mcp"}}}
+\`\`\`
 
 **Related facts:**
 
@@ -1240,24 +1347,74 @@ agent: build
 - \`model\` (\`provider/model[#variant]\`) and \`agent\` prefill the draft's selectors
 - \`permissions\` (JSON) and \`environment\` (JSON) apply at create time only
 
-"Root state" keys — \`skills\`, \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` — declare the **desired directory config**: at session start vibed diffs it against the live OpenCode config and asks for consent before installing anything. Never put secrets in blocks; use OpenCode's \`{env:VAR}\` substitution.
+"Root state" keys — \`skills\`, \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\` — are the **legacy per-key form** (deprecated; see below): at session start vibed diffs them against the live OpenCode config and asks for consent before installing anything. Never put secrets in blocks; use OpenCode's \`{env:VAR}\` substitution.
 
-### MCP servers
+### Generate the directory's OpenCode config
 
-\`mcp\` declares the MCP servers the directory should have. Its value is OpenCode's own \`mcp\` config object, so every server sits under \`servers\` — each one is either **remote** (a URL) or **local** (a command):
+\`opencode:\` is a generator for the directory's \`.opencode/opencode.json\`. Beneath it, indented, go OpenCode's own config keys — exactly as they appear in that file:
 
 \`\`\`\`yaml
 \`\`\`vibed
 dirs:
   - ~/spaces/my-project
-mcp: {"servers": {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"}}}
+opencode:
+  mcp:
+    servers:
+      kangram:
+        type: remote
+        url: https://kangram.app/mcp
+  instructions:
+    - AGENTS.md
+  model: zai/glm-5.3
 \`\`\`
 \`\`\`\`
 
-- A remote server takes a \`url\` (optionally \`headers\`); a local one takes a \`command\` list — \`{"type": "local", "command": ["npx", "-y", "@upstash/context7-mcp"], "environment": {"API_KEY": "{env:MY_KEY}"}}\`
-- At session start, servers the directory's config lacks are offered as a consented write to \`.opencode/opencode.json\` — the same gate as every root-state key
-- Servers written directly under \`mcp\` (\`mcp: {"kangram": {…}}\`) are OpenCode's deprecated V1 shape — OpenCode itself reads them as \`servers\`, and so does vibed
+- Every key of \`opencode.json\` works; autocomplete offers the current ones
+- A value is JSON when it parses (\`true\`, \`2000\`, \`"quoted"\`, \`[…]\`, \`{…}\`) and plain text otherwise — so quote a value that must stay a string
+- \`key:\` with nothing after it opens a nested block; \`- item\` lines beneath a key make a list
+- Nothing is written behind your back. While the block's config differs from the file, the dashboard shows a warning with a **Sync** button, and the toolbar's **hammer** menu has the same tool (**Sync OpenCode config…**). It shows each directory's file **Current** vs **After apply** side by side — each declared key replaces that key in the file, every other key is kept — with an **Apply** button. Starting a session from an out-of-sync block shows a notice pointing at the tool.
+
+### MCP servers
+
+MCP servers are an \`mcp\` key with every server under \`servers\` — each one is either **remote** (a URL) or **local** (a command):
+
+\`\`\`\`yaml
+\`\`\`vibed
+dirs:
+  - ~/spaces/my-project
+opencode:
+  mcp:
+    servers:
+      kangram:
+        type: remote
+        url: https://kangram.app/mcp
+      context7:
+        type: local
+        command: ["npx", "-y", "@upstash/context7-mcp"]
+        environment:
+          API_KEY: "{env:MY_KEY}"
+\`\`\`
+\`\`\`\`
+
+- A remote server takes a \`url\` (optionally \`headers\`); a local one takes a \`command\` list and an optional \`environment\`
+- Apply it with the sync tool (above); the server reloads its config on apply
 - Once a session is open, the header's **Session environment** button lists the directory's servers with live statuses and connect/disconnect
+
+### Legacy per-key config (deprecated)
+
+Older blocks declare directory config with single keys — \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\`. They still work: at session start vibed diffs them against the live OpenCode config and asks for consent before writing \`.opencode/opencode.json\`. Prefer \`opencode:\`. \`skills\` stays: besides skill sources it accepts \`{id, install}\` entries, which run installers on consent.
+
+\`\`\`\`yaml
+\`\`\`vibed
+# deprecated — prefer opencode:
+mcp: {"servers": {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"}}}
+skills:
+  - ./skills/analysis
+  - {"id": "deep-research", "install": "npx skills add owner/repo"}
+\`\`\`
+\`\`\`\`
+
+- Servers written directly under \`mcp\` (\`mcp: {"kangram": {…}}\`) are OpenCode's deprecated V1 shape — OpenCode itself reads them as \`servers\`, and so does vibed
 
 ## JSON works too
 
@@ -1457,6 +1614,147 @@ function normalizeMcpSnippetValue(value) {
   return looksLikeServers ? { servers: value } : value;
 }
 
+// ---------------------------------------------------------------------------
+// OpenCode config generator (spec/018). `opencode:` in a block carries an
+// OpenCode config object; the sync tool writes it to
+// <dir>/.opencode/opencode.json — never at session start. vibed knows only
+// OpenCode's top-level key names (the published schema,
+// opencode.ai/config.json, as of 2026-12-07): enough for autocomplete and
+// for flagging likely mistakes, while keys OpenCode adds later still pass
+// through. Nested values are never validated — OpenCode's loader does that.
+// ---------------------------------------------------------------------------
+
+const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
+
+// Current keys, with the one-line description autocomplete shows.
+const OPENCODE_CONFIG_KEYS = [
+  { key: "$schema", detail: "JSON schema reference for editor validation" },
+  { key: "model", detail: "Default model when no session or agent model is selected" },
+  { key: "default_agent", detail: "Default primary agent when no session agent is selected" },
+  { key: "agents", detail: "Named built-in agent overrides and custom agent definitions" },
+  { key: "permissions", detail: "Ordered tool permission rules" },
+  { key: "policies", detail: "Ordered access policies for providers, tools and integrations" },
+  { key: "mcp", detail: "MCP server configuration — servers live under `servers`" },
+  { key: "skills", detail: "Additional paths or URLs to discover skills from" },
+  { key: "commands", detail: "Named slash command definitions" },
+  { key: "instructions", detail: "Paths or URLs supplying ambient instructions" },
+  { key: "references", detail: "Named local directories or Git repositories as context" },
+  { key: "plugins", detail: "Plugin enablement directives and external packages" },
+  { key: "providers", detail: "Custom provider configurations and model overrides" },
+  { key: "compaction", detail: "Conversation compaction behavior" },
+  { key: "websearch", detail: "Web search provider selection" },
+  { key: "automations", detail: "Scheduled prompts, shell commands or Code Mode actions" },
+  { key: "snapshots", detail: "Enable snapshots for undo and revert" },
+  { key: "worktree", detail: "Directory defaults for local worktree creation" },
+  { key: "warming", detail: "Keep recently active sessions warm (default: false)" },
+  { key: "shell", detail: "Default shell for terminal and shell tool execution" },
+  { key: "watcher", detail: "Filesystem watcher configuration" },
+  { key: "formatter", detail: "Built-in formatters and overrides" },
+  { key: "lsp", detail: "Built-in language servers and overrides" },
+  { key: "media", detail: "Media processing configuration" },
+  { key: "tool_output", detail: "Tool output truncation thresholds" },
+  { key: "share", detail: "Whether sessions may be shared: manually, automatically or never" },
+  { key: "username", detail: "Username shown in conversations and used for telemetry" },
+  { key: "timezone", detail: "IANA time zone for schedules (default: the server's local zone)" },
+  { key: "enterprise", detail: "Enterprise sharing service configuration" },
+  { key: "update", detail: "Update checks — global only, project values are ignored" },
+  { key: "experimental", detail: "Experimental settings" },
+];
+
+// Keys OpenCode V2 still reads but marks deprecated (its V1 names), with
+// the replacement where one is stated or obvious.
+const OPENCODE_DEPRECATED_KEYS = {
+  agent: "agents",
+  command: "commands",
+  provider: "providers",
+  reference: "references",
+  permission: "permissions",
+  plugin: "plugins",
+  snapshot: "snapshots",
+  autoshare: "share",
+  mode: "agents",
+  layout: "",
+  logLevel: "",
+  server: "",
+  autoupdate: "",
+  disabled_providers: "",
+  enabled_providers: "",
+  small_model: "",
+  subagent_depth: "",
+  tools: "",
+  attachment: "",
+};
+
+// Documented as read from global config only ("Project-level values are
+// ignored").
+const OPENCODE_GLOBAL_ONLY_KEYS = ["update"];
+
+// How a block-declared key relates to OpenCode's config: flag is "" for a
+// current key, "global" for one a project file cannot set, "deprecated"
+// for a V1 name, "unknown" for a key vibed's list does not know. `hint`
+// names the replacement, when there is one.
+function openCodeKeyInfo(key) {
+  if (OPENCODE_CONFIG_KEYS.some((entry) => entry.key === key)) {
+    return { flag: OPENCODE_GLOBAL_ONLY_KEYS.includes(key) ? "global" : "", hint: "" };
+  }
+  if (Object.prototype.hasOwnProperty.call(OPENCODE_DEPRECATED_KEYS, key)) {
+    return { flag: "deprecated", hint: OPENCODE_DEPRECATED_KEYS[key] };
+  }
+  const near = OPENCODE_CONFIG_KEYS.map((entry) => entry.key).find((known) => `${known}s` === key);
+  return { flag: "unknown", hint: near || "" };
+}
+
+function openCodeKeyNote(key) {
+  const { flag, hint } = openCodeKeyInfo(key);
+  if (flag === "global") return "global only — OpenCode ignores it in project config";
+  if (flag === "deprecated") return hint ? `deprecated in OpenCode — use "${hint}"` : "deprecated in OpenCode";
+  if (flag === "unknown") return hint ? `not an OpenCode config key — did you mean "${hint}"?` : "not a known OpenCode config key";
+  return "";
+}
+
+// The sync plan (spec/018 §B): each top-level key the block declares
+// replaces the file's value for that key wholesale; every other top-level
+// key of the file is kept — nothing is ever removed. A missing file is
+// created with the schema reference unless the block sets its own.
+// `current` is the parsed file, or anything else when there is none.
+function planOpenCodeSync(desired, current) {
+  const file = isPlainObject(current) ? current : {};
+  const after = { ...file };
+  if (!isPlainObject(current) && !Object.prototype.hasOwnProperty.call(desired, "$schema")) {
+    after.$schema = OPENCODE_SCHEMA_URL;
+  }
+  const keys = Object.entries(desired).map(([key, value]) => {
+    const present = Object.prototype.hasOwnProperty.call(file, key);
+    const kind = !present ? "add" : deepEqual(file[key], value) ? "same" : "replace";
+    if (kind !== "same") after[key] = value;
+    return { key, kind, note: openCodeKeyNote(key) };
+  });
+  return { after, keys, inSync: keys.every((entry) => entry.kind === "same") };
+}
+
+// Splits pretty-printed JSON (two-space indent) into its top-level
+// entries — the opening brace, one block per top-level key, the closing
+// brace — so the sync view can highlight the keys that change.
+function topLevelJsonBlocks(value) {
+  const lines = JSON.stringify(value, null, 2).split("\n");
+  const blocks = [{ key: null, lines: [lines[0]] }];
+  for (const line of lines.slice(1, -1)) {
+    const match = /^ {2}"((?:[^"\\]|\\.)*)":/.exec(line);
+    if (match) blocks.push({ key: JSON.parse(`"${match[1]}"`), lines: [] });
+    blocks[blocks.length - 1].lines.push(line);
+  }
+  if (lines.length > 1) blocks.push({ key: null, lines: [lines[lines.length - 1]] });
+  return blocks;
+}
+
+// How a block declares a config key both ways — under `opencode:` and as a
+// legacy per-key root-state key. Two mechanisms then write the same key
+// (the session-start gate merges, the sync tool replaces), so it is flagged.
+function openCodeOverlapKeys(options) {
+  const desired = isPlainObject(options?.opencode) ? Object.keys(options.opencode) : [];
+  return desired.filter((key) => SNIPPET_CONFIG_ROOT_KEYS.includes(key) && options[key] !== undefined);
+}
+
 // Splits a block's options into the snippet-config shape, or null when the
 // block carries none of the recognized keys (the unchanged-UX case).
 // Malformed skill entries throw — the caller surfaces a Notice.
@@ -1464,6 +1762,13 @@ function extractSnippetSessionConfig(options) {
   if (!isPlainObject(options)) return null;
   const snippet = { ephemeral: {}, rootState: {}, installs: [] };
   let any = false;
+  if (options.opencode !== undefined) {
+    if (!isPlainObject(options.opencode)) {
+      throw new Error("vibed config: opencode must be an object — write the OpenCode config keys indented beneath `opencode:`");
+    }
+    snippet.opencode = options.opencode;
+    any = true;
+  }
   for (const key of SNIPPET_CONFIG_EPHEMERAL_KEYS) {
     if (options[key] === undefined) continue;
     any = true;
@@ -1668,6 +1973,25 @@ function readLocalOpenCodeConfig(directory) {
 function writeLocalOpenCodeConfig(directory, config) {
   fs.mkdirSync(path.dirname(localOpenCodeConfigPath(directory)), { recursive: true });
   fs.writeFileSync(localOpenCodeConfigPath(directory), `${JSON.stringify(config, null, 2)}\n`);
+}
+
+// One directory's sync status (spec/018): the plan against the local file,
+// or `error` when the file exists but cannot be parsed — such files are
+// reported and never written.
+function openCodeSyncStatus(directory, desired) {
+  const local = readLocalOpenCodeConfig(directory);
+  if (local.existed && local.parseError) {
+    return { directory, plan: null, current: null, error: `${local.parseError} — JSONC files must be synced by hand` };
+  }
+  return { directory, plan: planOpenCodeSync(desired, local.config), current: local.config, error: null };
+}
+
+// Home-relative path for notices and tool headers.
+function shortDirectory(directory) {
+  const home = os.homedir();
+  return directory === home || directory.startsWith(`${home}${path.sep}`)
+    ? `~${directory.slice(home.length)}`
+    : directory;
 }
 
 function readSkillManifest(directory) {
@@ -4872,32 +5196,42 @@ class SessionsDashboard {
       toolButton(toolbar, "rotate-cw", "Refresh", "Refresh sessions").addEventListener("click", () =>
         this.load(),
       );
-      // Help (spec/013): the widget quick-start, one menu deep — no
-      // separate leaf, so vibed keeps a single sidebar presence.
-      toolButton(toolbar, "help-circle", "Help and authoring", "Quick-start guide and authoring tools")
-        .addEventListener("click", (event) => {
-          const menu = new Menu();
-          menu.addItem((item) =>
-            item
-              .setTitle("Quick-start guide")
-              .setIcon("book-open")
-              .onClick(() => new VibedHelpModal(this.app, this.plugin).open()),
-          );
-          menu.addSeparator();
-          menu.addItem((item) =>
-            item
-              .setTitle("Insert session dashboard block")
-              .setIcon("plus")
-              .onClick(() => new VibedInsertModal(this.app, this.plugin).open()),
-          );
-          menu.addItem((item) =>
-            item
-              .setTitle("Save AI agent reference (AGENTS.md)")
-              .setIcon("file-code")
-              .onClick(() => new AgentReferenceFolderModal(this.app, this.plugin).open()),
-          );
-          menu.showAtMouseEvent(event);
-        });
+      // Tools menu: the OpenCode config sync tool (spec/018) first, then
+      // help and authoring (spec/013) — one menu deep, so vibed keeps a
+      // single sidebar presence.
+      const toolsButton = toolButton(toolbar, "hammer", "Tools", "Tools: sync OpenCode config, help and authoring");
+      if (!toolsButton.querySelector("svg")) setIcon(toolsButton, "wrench"); // icon set fallback
+      toolsButton.addEventListener("click", (event) => {
+        const menu = new Menu();
+        menu.addItem((item) =>
+          item
+            .setTitle(isPlainObject(this.options.opencode) ? "Sync OpenCode config…" : "Sync OpenCode config (the block has no opencode: key)")
+            .setIcon("file-diff")
+            .setDisabled(!isPlainObject(this.options.opencode))
+            .onClick(() => this.openOpenCodeSync()),
+        );
+        menu.addSeparator();
+        menu.addItem((item) =>
+          item
+            .setTitle("Quick-start guide")
+            .setIcon("book-open")
+            .onClick(() => new VibedHelpModal(this.app, this.plugin).open()),
+        );
+        menu.addSeparator();
+        menu.addItem((item) =>
+          item
+            .setTitle("Insert session dashboard block")
+            .setIcon("plus")
+            .onClick(() => new VibedInsertModal(this.app, this.plugin).open()),
+        );
+        menu.addItem((item) =>
+          item
+            .setTitle("Save AI agent reference (AGENTS.md)")
+            .setIcon("file-code")
+            .onClick(() => new AgentReferenceFolderModal(this.app, this.plugin).open()),
+        );
+        menu.showAtMouseEvent(event);
+      });
       // New sessions need a drafts-capable connector (OpenCode v2) — the
       // dashboard's own connector, not whatever is globally default.
       let draftsCapable = false;
@@ -5104,7 +5438,76 @@ class SessionsDashboard {
         );
       }
     }
+    this.pushOpenCodeSyncNotices(notices, connector);
     return notices;
+  }
+
+  // Directories the block's `opencode:` config applies to (spec/018): the
+  // configured dirs, `~` expanded and any `/*` subtree marker removed.
+  // Only OpenCode v2 has a project config to write.
+  opencodeSyncDirectories() {
+    const connector = this.connectorEntry?.connector;
+    if (connector?.kind !== "opencode2") return [];
+    try {
+      return this.plugin
+        .resolveDirectories({ dirs: this.options.dirs, basedir: this.options.basedir }, connector)
+        .directories.map((directory) => directory.replace(/[/\\]\*$/, ""))
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  // The `opencode:` generator is applied only through the sync tool, so an
+  // unapplied config is a standing warning whose button opens the tool.
+  // Warnings are strings or `{ text, action: { label, run } }`.
+  pushOpenCodeSyncNotices(notices, connector) {
+    const desired = this.options.opencode;
+    if (desired === undefined) return;
+    if (!isPlainObject(desired)) {
+      notices.errors.push("opencode: must be an object — write the OpenCode config keys indented beneath `opencode:`.");
+      return;
+    }
+    if (connector.kind !== "opencode2") {
+      notices.errors.push(`opencode: config is written to .opencode/opencode.json, but this dashboard uses the "${connector.name}" connector.`);
+      return;
+    }
+    const directories = this.opencodeSyncDirectories();
+    if (!directories.length) return;
+    const overlap = openCodeOverlapKeys(this.options);
+    if (overlap.length) {
+      notices.warnings.push(
+        `${overlap.map((key) => `"${key}"`).join(", ")} declared both under opencode: and as a legacy key — the session-start gate merges, the sync tool replaces. Keep one form.`,
+      );
+    }
+    const statuses = directories.map((directory) => openCodeSyncStatus(directory, desired));
+    for (const { directory, error } of statuses.filter((status) => status.error)) {
+      notices.warnings.push(`Cannot check the OpenCode config for ${shortDirectory(directory)}: ${error}.`);
+    }
+    const pending = statuses.filter((status) => status.plan && !status.plan.inSync);
+    if (pending.length) {
+      notices.warnings.push({
+        text: `OpenCode config from this block is not applied: ${pending
+          .map(({ directory }) => shortDirectory(directory))
+          .join(", ")}.`,
+        action: { label: "Sync", run: () => this.openOpenCodeSync() },
+      });
+    }
+  }
+
+  openOpenCodeSync() {
+    const desired = isPlainObject(this.options.opencode) ? this.options.opencode : null;
+    if (!desired) {
+      new Notice("Add an `opencode:` section to this block first — its keys are written to .opencode/opencode.json by this tool.");
+      return;
+    }
+    new OpenCodeSyncModal(this.app, {
+      directories: this.opencodeSyncDirectories(),
+      desired,
+      overlap: openCodeOverlapKeys(this.options),
+      client: this.driver()?.client || null,
+      onChange: () => this.load(),
+    }).open();
   }
 
   renderNotices() {
@@ -5116,10 +5519,17 @@ class SessionsDashboard {
       setIcon(line.createSpan({ cls: "opencode-sessions-notice-icon" }), "alert-circle");
       line.createSpan({ cls: "opencode-sessions-notice-text", text });
     }
-    for (const text of warnings) {
+    for (const warning of warnings) {
+      const text = typeof warning === "string" ? warning : String(warning?.text || "");
+      const action = typeof warning === "string" ? null : warning.action;
       const line = this.noticesEl.createDiv({ cls: "opencode-sessions-notice is-warning" });
       setIcon(line.createSpan({ cls: "opencode-sessions-notice-icon" }), "alert-triangle");
       line.createSpan({ cls: "opencode-sessions-notice-text", text });
+      if (action?.label && typeof action.run === "function") {
+        line
+          .createEl("button", { cls: "opencode-sessions-notice-action", text: action.label })
+          .addEventListener("click", () => action.run());
+      }
     }
   }
 
@@ -10097,6 +10507,141 @@ function previewSnippetValue(value) {
   return text.length > 160 ? `${text.slice(0, 157)}…` : text;
 }
 
+// Sync tool (spec/018): the block's `opencode:` config against each
+// directory's .opencode/opencode.json — per-key status, the file as it is
+// and as it would be after applying, and Apply. This is the only place
+// the generator writes.
+class OpenCodeSyncModal extends Modal {
+  constructor(app, context) {
+    super(app);
+    this.context = context; // { directories, desired, client, onChange }
+    this.applying = false;
+  }
+
+  onOpen() {
+    this.titleEl.setText("Sync OpenCode config");
+    this.modalEl.addClass("oc-sync-modal");
+    this.bodyEl = this.contentEl.createDiv({ cls: "oc-sync-body" });
+    this.refresh();
+  }
+
+  refresh() {
+    this.statuses = this.context.directories.map((directory) => openCodeSyncStatus(directory, this.context.desired));
+    this.renderBody();
+  }
+
+  renderBody() {
+    this.bodyEl.empty();
+    this.bodyEl.createDiv({
+      cls: "oc-sync-intro",
+      text: "Each key below replaces that key in the directory's .opencode/opencode.json; every other key of the file is kept.",
+    });
+    if (this.context.overlap?.length) {
+      this.bodyEl.createDiv({
+        cls: "oc-sync-overlap",
+        text: `${this.context.overlap.map((key) => `"${key}"`).join(", ")} also declared as a legacy key in this block — the session-start gate merges it, this tool replaces it. Keep one form.`,
+      });
+    }
+    const pending = this.statuses.filter((status) => status.plan && !status.plan.inSync);
+    if (pending.length > 1) {
+      const actions = this.bodyEl.createDiv({ cls: "oc-sync-actions" });
+      const button = actions.createEl("button", { cls: "oc-sync-apply mod-cta", text: `Apply all (${pending.length})` });
+      button.disabled = this.applying;
+      button.addEventListener("click", () => this.apply(pending));
+    }
+    for (const status of this.statuses) this.renderDirectory(status);
+  }
+
+  renderDirectory(status) {
+    const section = this.bodyEl.createDiv({ cls: "oc-sync-dir" });
+    const head = section.createDiv({ cls: "oc-sync-dir-head" });
+    head.createEl("code", { cls: "oc-sync-dir-path", text: shortDirectory(status.directory) });
+    if (status.error) {
+      head.createSpan({ cls: "oc-sync-chip is-error", text: "Cannot read file" });
+      section.createDiv({
+        cls: "oc-sync-empty",
+        text: `${shortDirectory(localOpenCodeConfigPath(status.directory))} — ${status.error}`,
+      });
+      return;
+    }
+    const { plan } = status;
+    const changes = plan.keys.filter((entry) => entry.kind !== "same").length;
+    head.createSpan({
+      cls: `oc-sync-chip ${plan.inSync ? "is-synced" : "is-pending"}`,
+      text: plan.inSync ? "In sync" : `${changes} to apply`,
+    });
+
+    // One row per declared key: its status and, when relevant, how it
+    // relates to OpenCode's config (deprecated, global-only, unknown).
+    const keys = section.createDiv({ cls: "oc-sync-keys" });
+    for (const entry of plan.keys) {
+      const row = keys.createDiv({ cls: "oc-sync-key" });
+      row.createSpan({
+        cls: `oc-sync-chip is-${entry.kind}`,
+        text: { add: "add", replace: "replace", same: "unchanged" }[entry.kind],
+      });
+      row.createEl("code", { cls: "oc-sync-key-name", text: entry.key });
+      if (entry.note) row.createSpan({ cls: "oc-sync-key-note", text: entry.note });
+    }
+    if (plan.inSync) return;
+
+    // Side by side: the file as it is and as it would be, with the blocks
+    // of keys that change highlighted on both sides.
+    const changed = new Set(plan.keys.filter((entry) => entry.kind !== "same").map((entry) => entry.key));
+    const columns = section.createDiv({ cls: "oc-sync-diff" });
+    this.renderColumn(columns, "Current", status.current || {}, changed);
+    this.renderColumn(columns, "After apply", plan.after, changed);
+    const actions = section.createDiv({ cls: "oc-sync-actions" });
+    const button = actions.createEl("button", { cls: "oc-sync-apply mod-cta", text: "Apply" });
+    button.disabled = this.applying;
+    button.addEventListener("click", () => this.apply([status]));
+  }
+
+  renderColumn(parent, title, value, changed) {
+    const column = parent.createDiv({ cls: "oc-sync-col" });
+    column.createDiv({ cls: "oc-sync-col-title", text: title });
+    const pre = column.createEl("pre", { cls: "oc-sync-pre" });
+    for (const block of topLevelJsonBlocks(value)) {
+      pre.createDiv({
+        cls: block.key !== null && changed.has(block.key) ? "oc-sync-block is-changed" : "oc-sync-block",
+        text: block.lines.join("\n"),
+      });
+    }
+  }
+
+  // Writes the given directories' files, asks the server to reload its
+  // config (best effort — the files are written regardless) and re-reads.
+  async apply(statuses) {
+    const list = statuses.filter((status) => status.plan && !status.error && !status.plan.inSync);
+    if (!list.length || this.applying) return;
+    this.applying = true;
+    const written = [];
+    for (const status of list) {
+      try {
+        writeLocalOpenCodeConfig(status.directory, status.plan.after);
+        written.push(shortDirectory(status.directory));
+      } catch (error) {
+        new Notice(`OpenCode config not written for ${shortDirectory(status.directory)}: ${error.message}`);
+      }
+    }
+    if (written.length) {
+      try {
+        await this.context.client?.reloadConfig?.();
+      } catch {
+        /* the files are written regardless */
+      }
+      new Notice(
+        written.length === 1
+          ? `OpenCode config written to ${written[0]}`
+          : `OpenCode config written to ${written.length} directories`,
+      );
+      this.context.onChange?.();
+    }
+    this.applying = false;
+    this.refresh();
+  }
+}
+
 class SnippetConfigModal extends Modal {
   constructor(app, client, snippet, details, done) {
     super(app);
@@ -10481,6 +11026,21 @@ class SessionEnvironmentModal extends Modal {
 // session create surfaces the real error).
 async function runSnippetConfigGate(plugin, client, directory, snippet) {
   if (!snippet) return true;
+  // The `opencode:` generator (spec/018) opens no dialogue: an unapplied
+  // config is announced here and applied through the dashboard's sync tool.
+  if (isPlainObject(snippet.opencode)) {
+    const status = openCodeSyncStatus(directory, snippet.opencode);
+    if (status.error) {
+      new Notice(`OpenCode config from this block cannot be checked — ${shortDirectory(directory)}: ${status.error}`, 8000);
+    } else if (!status.plan.inSync) {
+      new Notice(
+        `OpenCode config from this block is not applied to ${shortDirectory(directory)} — apply it from the dashboard's Tools → Sync OpenCode config.`,
+        8000,
+      );
+    }
+  }
+  // Nothing left to gate: root state and installs are the legacy keys.
+  if (!Object.keys(snippet.rootState || {}).length && !(snippet.installs || []).length) return true;
   let chain = [];
   let skills = { data: [] };
   try {
@@ -11040,6 +11600,9 @@ class VibedBlockSuggest extends EditorSuggest {
         }
       }
     }
+    if (analysis.kind === "key" && inOpenCodeSection(blockLines, cursor.line - fenceLine - 1)) {
+      analysis.kind = "opencode";
+    }
     return {
       editor,
       file,
@@ -11062,6 +11625,24 @@ class VibedBlockSuggest extends EditorSuggest {
       for (const entry of VIBED_BLOCK_KEYS) {
         if (!query || entry.key.toLowerCase().startsWith(query)) {
           items.push({ label: `${entry.key}:`, detail: entry.detail, insert: `${entry.key}: ` });
+        }
+      }
+      return items;
+    }
+    // Inside the `opencode:` section: OpenCode's own config keys, current
+    // ones first; deprecated V1 names follow with their replacement.
+    if (context.kind === "opencode") {
+      // `$schema` is left out: the sync tool adds it to new files, and the
+      // `$` breaks the word-range the popup replaces.
+      const current = OPENCODE_CONFIG_KEYS.filter(
+        (entry) => entry.key !== "$schema" && (!query || entry.key.toLowerCase().startsWith(query)),
+      );
+      for (const entry of current) {
+        items.push({ label: `${entry.key}:`, detail: entry.detail, insert: `${entry.key}: ` });
+      }
+      for (const [key, hint] of Object.entries(OPENCODE_DEPRECATED_KEYS)) {
+        if (!query || key.toLowerCase().startsWith(query)) {
+          items.push({ label: `${key}:`, detail: `deprecated in OpenCode${hint ? ` — use "${hint}"` : ""}`, insert: `${key}: ` });
         }
       }
       return items;

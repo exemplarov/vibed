@@ -67,7 +67,7 @@ seconds. Very large transcripts (>128 MB) are refused with a clear message.
 
 ## Features
 
-- **In-app help**: a **?** toolbar button opens a menu — *Quick-start guide* (a wide modal with the widget guide from minimal to niche, the filter language, and session-config keys) plus the block-authoring commands. Also under the *Open vibed help* command. No README round-trip needed.
+- **In-app help and tools**: a **hammer** toolbar button opens the **Tools** menu — *Sync OpenCode config…* (the block's `opencode:` config, compared with each directory's file and applied on request), *Quick-start guide* (a wide modal with the widget guide from minimal to niche, the filter language, and session-config keys) plus the block-authoring commands. The guide is also under the *Open vibed help* command. No README round-trip needed.
 - **Note-embedded dashboards** via a `vibed` code block (cards or table layout) — no other plugins required. Compact icon toolbar (filter, copy-as-block, refresh, help, new session) that keeps the top-right corner free for Obsidian's block-edit button; a filter that matches nothing leaves a one-card-tall empty state with a *Clear filter* escape hatch instead of collapsing the widget. Misconfigured directories don't fail silently: alongside `~`-on-remote errors and ignored `/*` entries, a directory that doesn't exist on this machine shows a warning notice instead of an inexplicably empty list (local-access connectors only — remote servers own their filesystem).
 - **Block authoring support**: a command palette form that inserts a new block (with live preview), autocomplete inside every `vibed` fence, and *Copy as vibed block* on dashboard toolbars. See [Authoring dashboards](#authoring-dashboards).
 - **Embedded agent reference**: one command writes/updates an AGENTS.md cheatsheet for AI sessions into any vault folder — vaults never hand-maintain their own copy.
@@ -82,7 +82,7 @@ seconds. Very large transcripts (>128 MB) are refused with a clear message.
 - **Find in chat**: `Ctrl+F` / `Cmd+F` opens a browser-style find bar over the transcript — live match count, all-matches highlighting, `Enter`/`Shift+Enter` (also `F3`, `Cmd/Ctrl+G`) to navigate with wrap-around, `Aa` toggles case sensitivity, `Esc` closes and restores focus. Searches exactly what's on screen: collapsed Thinking / tool Input / Output sections are skipped until you expand them (expanding re-runs the search live), and streaming or newly paged-in messages refresh the results automatically.
 - **Prompt & stop**: send messages to a session and interrupt a running one right from the composer (OpenCode v2 connectors). Sent-but-unprocessed prompts are highlighted (dashed bubble, "Queued"/"Sent" status) and pinned at the bottom of the transcript until the session picks them up — cancel one, recall it back into the composer, or flip it between *steer* (joins the running turn) and *queue* (waits for idle). While a turn runs, a **Queue ⌘↵** button appears beside Send (mirroring `Ctrl/Cmd+Enter`); queued compactions show as cancellable rows too.
 - **New sessions**: the *New OpenCode session* command picks one of your configured directories and starts a draft chat; the server session is created with your first message. Each directory card carries a **⋮ menu** with the working-directory actions — copy path, open in the file manager, open in a terminal — so you can inspect a candidate before picking it.
-- **Snippet session config**: a `vibed` block can configure the sessions it starts — `model`/`agent`/`permissions`/`environment` per session, plus `skills`, `mcp`, `commands`, `agents`, `providers`, `references` as the desired config of the working directory. Matching config starts silently; a diff opens a dialogue to install (config merge + skill installers) or proceed as-is. See [Snippet session config](#snippet-session-config).
+- **Snippet session config**: a `vibed` block can configure the sessions it starts — `model`/`agent`/`permissions`/`environment` per session, plus `opencode:`, a generator for the directory's OpenCode config that accepts every `opencode.json` key and is applied through a side-by-side sync tool (declared keys replace, all other keys are kept). The older per-key form (`skills`, `mcp`, `commands`, `agents`, `providers`, `references`, `default_agent`) still works through a session-start consent dialogue. See [Snippet session config](#snippet-session-config).
 - **Chat header menu**: the chat's ⋮ button gathers *Copy ID* and *Refresh* plus the same working-directory actions for the session's own directory.
 - **Model selector**: defaults match OpenCode exactly — the last-used model *and* its persisted variant, falling back to the server's location-aware default; existing sessions switch live.
 - **Agent selector**: pick the session's agent (e.g. `build`, `plan`, custom agents) next to the model selector; hidden and subagent-only entries are filtered out, descriptions show on hover, and existing sessions switch live (drafts apply the choice at creation).
@@ -122,6 +122,7 @@ Three ways to never memorize the block syntax:
 - **Autocomplete** — inside every `vibed` fence: key names with one-line
   docs, `connector:` names from your settings, `layout:` values, and
   `- ` items under `dirs:` from the connector's configured directories.
+  Beneath `opencode:` it offers OpenCode's own config keys instead.
 - **Copy as block** — the clipboard icon on any dashboard toolbar
   serializes the block's config plus the active filter back into a `vibed`
   block. Filter criteria the DSL can't express (`is:`, `dir:`, `model:`,
@@ -175,28 +176,40 @@ Options (simple `key: value` lines or a JSON object):
 | `layout` | `cards` | `cards` or `table`. |
 | `pageSize` | plugin setting | Sessions per page. |
 | `title` | – | Optional heading above the dashboard. |
-| config keys | – | `model`, `agent`, `permissions`, `environment` (per session) and `skills`, `mcp`, `commands`, `agents`, `providers`, `references`, `default_agent` (desired directory config) — see [Snippet session config](#snippet-session-config). |
+| config keys | – | `model`, `agent`, `permissions`, `environment` (per session), `opencode` (any `opencode.json` key, indented — applied through the sync tool) and the deprecated per-key `skills`, `mcp`, `commands`, `agents`, `providers`, `references`, `default_agent` — see [Snippet session config](#snippet-session-config). |
 
 Click a card (or table row) to open the live chat view; click a session ID to copy it. Sessions with an attached note show a sticky-note button on their card / title cell — click it to open the note file. Tagged sessions show tag chips next to the session ID — click one to filter by it.
 
 ## Snippet session config
 
-A block can also configure the sessions it starts. Two key groups:
+A block can also configure the sessions it starts. Three key groups:
 
 - **Ephemeral** — `model` (`provider/model[#variant]`), `agent`,
   `permissions`, `environment`: applied to every session created from the
   block. Model and agent prefill the draft's selectors (you can still
   change them); permissions and environment ride on session creation.
   Never gated, never written to disk.
-- **Root state** — `skills`, `mcp`, `commands`, `agents`, `providers`,
-  `references`, `default_agent`: the desired OpenCode config of the
-  working directory. At session-start time (your first message) vibed
-  diffs them against the directory's live config — a match starts
-  silently; a diff opens a dialogue showing what's missing, with
-  **Install & start** (merge into `.opencode/opencode.json`, run skill
-  installers, reload the server config) or **Proceed as-is**. The
-  dialogue re-appears on every start while a diff exists — nothing about
-  your choice is remembered.
+- **OpenCode config generator** — `opencode`: the block declares what the
+  directory's `.opencode/opencode.json` should contain, using OpenCode's
+  own config keys — any of them — written indented beneath `opencode:`.
+  Nothing is written behind your back: while the file differs, the
+  dashboard shows a warning with a **Sync** button, and the toolbar's
+  **Tools** (hammer) menu has the same tool. It shows each directory's
+  file **Current** vs **After apply** side by side with an **Apply**
+  button — each declared top-level key replaces that key in the file,
+  every other key is kept. Starting a session from an out-of-sync block
+  shows a notice pointing at the tool.
+- **Root state (deprecated)** — `mcp`, `commands`, `agents`, `providers`,
+  `references`, `default_agent`, plus `skills`: the desired OpenCode
+  config of the working directory, in the older per-key form. At
+  session-start time (your first message) vibed diffs them against the
+  directory's live config — a match starts silently; a diff opens a
+  dialogue showing what's missing, with **Install & start** (merge into
+  `.opencode/opencode.json`, run skill installers, reload the server
+  config) or **Proceed as-is**. The dialogue re-appears on every start
+  while a diff exists — nothing about your choice is remembered. Prefer
+  `opencode:`; `skills` stays because its `{id, install}` entries run
+  installers, which config cannot express.
 
 ````markdown
 ```vibed
@@ -205,7 +218,14 @@ dirs:
   - ~/spaces/my-project
 model: zai/glm-5.3
 agent: build
-mcp: {"servers": {"kangram": {"type": "remote", "url": "https://kangram.app/mcp"}}}
+opencode:
+  mcp:
+    servers:
+      kangram:
+        type: remote
+        url: https://kangram.app/mcp
+  instructions:
+    - AGENTS.md
 skills:
   - ./skills/analysis
   - {"id": "deep-research", "install": "npx skills add owner/repo"}
@@ -214,21 +234,32 @@ skills:
 
 Notes:
 
-- `mcp` is OpenCode's config `mcp` object, so servers sit under `servers`:
-  `mcp: {"servers": {"kangram": {…}}}`. Servers written directly under `mcp`
+- Inside `opencode:`, a value is JSON when it parses (`true`, `2000`,
+  `"quoted"`, arrays, objects) and plain text otherwise — so quote a value
+  that must stay a string. `key:` with nothing after it opens a nested
+  block; `- item` lines beneath a key make a list. Tabs or spaces both
+  indent.
+- The sync tool creates a missing `.opencode/opencode.json` with
+  `$schema: https://opencode.ai/config.json`; a file it cannot parse
+  (JSONC) is reported and never written. Keys that are deprecated in
+  OpenCode (`agent`, `command`, `provider`, …), global-only (`update`) or
+  unknown (`mcps` → did you mean `mcp`?) are flagged.
+- `mcp` under `opencode:` is OpenCode's config `mcp` object, so servers
+  sit under `servers`. Servers written directly under `mcp`
   (`mcp: {"kangram": {…}}`) are OpenCode's deprecated V1 shape — still
-  accepted, and OpenCode itself reads them as `servers`. vibed does the
-  same, so the gate compares and writes the canonical form.
-- Install writes exactly two files in the target directory:
-  `.opencode/opencode.json` — deep-merged, user keys never deleted, with
-  an `x-vibed` marker tracking what vibed placed — and `.opencode/vibed.json`,
-  a manifest remembering which skills each install command produced (that
-  is how already-installed skills stay silent). Config files that cannot
-  be parsed (JSONC) are left alone with a clear message.
-- The dialogue never renders values read from your live config — they can
-  contain API keys. Only key paths, change kinds, and the snippet's own
-  declared values are shown. Don't put secrets in snippets; use
-  OpenCode's `{env:VAR}` substitution instead.
+  accepted, and OpenCode itself reads them as `servers`.
+- Install (the legacy gate) writes exactly two files in the target
+  directory: `.opencode/opencode.json` — deep-merged, user keys never
+  deleted, with an `x-vibed` marker tracking what vibed placed — and
+  `.opencode/vibed.json`, a manifest remembering which skills each install
+  command produced (that is how already-installed skills stay silent).
+  Config files that cannot be parsed (JSONC) are left alone with a clear
+  message.
+- The consent dialogue never renders values read from your live config.
+  The sync tool does show the directory's `.opencode/opencode.json` as it
+  is — a diff needs both sides — so anything that file holds appears in
+  its **Current** column (it never leaves your machine). Don't put
+  secrets in blocks; use OpenCode's `{env:VAR}` substitution instead.
 - Skill installs are shell commands run in the working directory
   (`npx skills add owner/repo`, …). Without a declared `id`, the first
   consented install learns what the command produced; an edited command

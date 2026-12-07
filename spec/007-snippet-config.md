@@ -1,6 +1,10 @@
 # 007 — Snippet Session Config
 
-Status: implemented
+Status: implemented — the per-key root-state keys (`mcp`, `commands`,
+`agents`, `providers`, `references`, `default_agent`) are deprecated by
+[spec/018](018-opencode-config-generator.md) in favour of the `opencode:`
+generator; they keep working through the gate described here, and `skills`
+stays for its `{id, install}` entries.
 Date: 2026-10-01
 Applies to: Vibed ≥ 0.16.0
 

@@ -67,12 +67,23 @@ object; `#` lines are comments.
   `layout` (`cards`|`table`), `pageSize`, `title`.
 - **Session config, ephemeral:** `model` (`provider/model[#variant]`),
   `agent`, `permissions`, `environment` — prefill/create-time only.
-- **Session config, root state:** `skills` (sources or `{id, install}`),
-  `mcp`, `commands`, `agents`, `providers`, `references`, `default_agent` —
+- **OpenCode config generator (spec/018):** `opencode:` — the block's
+  declaration of the directory's `.opencode/opencode.json`, using
+  OpenCode's own keys written indented beneath it (any depth; `key:` opens
+  a nested block, `- item` a list; values are JSON when they parse, text
+  otherwise). Applied only through the sync tool (toolbar hammer menu →
+  *Sync OpenCode config…*, or the dashboard warning's **Sync** button):
+  each declared top-level key replaces that key in the file, every other
+  key is kept. While it differs, the dashboard warns and session starts
+  show a notice.
+- **Session config, root state (deprecated by spec/018):** `skills`
+  (sources or `{id, install}` — kept for its installers), `mcp`,
+  `commands`, `agents`, `providers`, `references`, `default_agent` —
   desired directory config; diffed at session start, installed on consent.
 - **Authoring UX (v0.18+):** command *Insert session dashboard block*
   (form + live preview), autocomplete inside ```vibed fences (keys, connector
-  names, layout values, configured dirs), *Copy as vibed block* on every
+  names, layout values, configured dirs; OpenCode config keys beneath
+  `opencode:`), *Copy as vibed block* on every
   dashboard toolbar, and *Save AI agent reference (AGENTS.md)* which writes
   the embedded reference into any vault folder between
   `<!-- vibed:begin -->` / `<!-- vibed:end -->` markers.

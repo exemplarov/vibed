@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); } open() {} }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD };`;
+src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -55,6 +55,12 @@ const {
   McpStatusHub,
   VIBED_HELP_MD,
   AGENT_REFERENCE_MD,
+  planOpenCodeSync,
+  openCodeKeyNote,
+  topLevelJsonBlocks,
+  inOpenCodeSection,
+  openCodeSyncStatus,
+  OpenCodeSyncModal,
 } = require(tmp);
 
 function makeEl(tag, opts = {}) {
@@ -102,6 +108,9 @@ function makeEl(tag, opts = {}) {
     contains() {
       return false;
     },
+    querySelector() {
+      return null; // no icons in the stub DOM — exercises the icon fallback
+    },
   };
   if (opts.text) el._text = String(opts.text);
   if (opts.attr) el.attr = opts.attr;
@@ -143,6 +152,11 @@ const plugin = {
   openSettings: () => {},
   driverForOptions: () => driver,
   missingSessionRow: (id) => ({ id, titleLabel: id, stateLabel: "", state: "", missing: true }),
+  // Directory resolution for the sync notices: identity plus `~` expansion.
+  resolveDirectories: ({ dirs } = {}) => ({
+    basedir: "",
+    directories: (Array.isArray(dirs) ? dirs : [dirs]).filter(Boolean).map((entry) => expandHomePath(entry)),
+  }),
 };
 
 function findStatus(el) {
@@ -184,31 +198,35 @@ const check = async (name, fn) => {
     await Promise.race([dash.mount(), timeout]);
   });
 
-  // The toolbar's "?" button (spec/013): clicking must build the help menu,
-  // and every item's modal must receive a real App — the stubbed Modal
-  // throws otherwise. This is the regression shape where a call site used
-  // `this.app` on a class that only carries `plugin`.
-  await check("help button opens a menu whose modals get the App", async () => {
+  // The toolbar's Tools button (spec/013 help + spec/018 sync tool): clicking
+  // must build the menu, and every item's modal must receive a real App — the
+  // stubbed Modal throws otherwise. This is the regression shape where a call
+  // site used `this.app` on a class that only carries `plugin`.
+  await check("tools button opens a menu whose modals get the App", async () => {
     const menus = (globalThis.__smokeMenus = []);
     const container = makeEl("div");
     const dash = new SessionsDashboard(plugin, container, {});
     dash.mount().catch(() => {});
-    const findButton = (el) => {
+    const findButton = (el, label) => {
       for (const child of el.children || []) {
-        if (child.tagName === "button" && child.attr && child.attr["aria-label"] === "Help and authoring") {
+        if (child.tagName === "button" && child.attr && child.attr["aria-label"] === label) {
           return child;
         }
-        const deep = findButton(child);
+        const deep = findButton(child, label);
         if (deep) return deep;
       }
       return null;
     };
-    const button = findButton(container);
-    if (!button) throw new Error("help button not found in the toolbar");
+    const button = findButton(container, "Tools");
+    if (!button) throw new Error("tools button not found in the toolbar");
+    if (findButton(container, "Help and authoring")) throw new Error("the old ? button must be gone");
     (button.listeners.click || []).forEach((fn) => fn({}));
     const menu = menus.at(-1);
     if (!menu) throw new Error("click did not open a menu");
     if (!menu.items.length) throw new Error("menu has no items");
+    // The sync tool leads the menu and is disabled without an `opencode:` key.
+    if (!/^Sync OpenCode config/.test(menu.items[0]._title)) throw new Error("sync tool must be the first item");
+    if (!/no opencode: key/.test(menu.items[0]._title)) throw new Error("sync item must explain why it is disabled");
     for (const item of menu.items) item._onClick(); // constructs modals — Modal stub asserts app
   });
 
@@ -372,6 +390,185 @@ const check = async (name, fn) => {
       if (!text.includes("mcp")) throw new Error(`${name} lost its mcp coverage`);
     }
     if (!/^### MCP servers$/m.test(VIBED_HELP_MD)) throw new Error("quick-start guide lost its MCP servers section");
+    // spec/018: the generator is the documented way; `mcps` (not an OpenCode
+    // key) must not appear anywhere in the docs, and the per-key format is
+    // marked deprecated wherever it is shown.
+    for (const [name, text] of [["VIBED_HELP_MD", VIBED_HELP_MD], ["AGENT_REFERENCE_MD", AGENT_REFERENCE_MD]]) {
+      if (!/\nopencode:\n/.test(text)) throw new Error(`${name} shows no opencode: section`);
+      if (/\bmcps\b/.test(text.replace(/\/mcps\b/g, ""))) throw new Error(`${name} mentions the non-existent key "mcps"`);
+      if (!/deprecated/i.test(text)) throw new Error(`${name} does not mark the per-key format deprecated`);
+    }
+  });
+
+  check("parseBlockConfig builds the opencode: section from indented lines (spec/018)", () => {
+    const config = parseBlockConfig(
+      [
+        "dirs:",
+        "  - ~/spaces/my-project",
+        "opencode:",
+        "  # servers live under mcp.servers",
+        "  mcp:",
+        "    servers:",
+        "      kangram:",
+        "        type: remote",
+        "        url: https://kangram.example/mcp",
+        "        headers:",
+        "          Authorization: Bearer secret",
+        "",
+        "  model: zai/glm-5.3",
+        "  instructions:",
+        "    - AGENTS.md",
+        '    - {"template": "x"}',
+        "  snapshots: false",
+        "  compaction:",
+        "title: My sessions",
+        "archived: true",
+      ].join("\n"),
+    );
+    if (config.dirs?.[0] !== "~/spaces/my-project") throw new Error("top-level list lost");
+    if (config.title !== "My sessions" || String(config.archived) !== "true") throw new Error("keys after the section leaked into it");
+    const expected = {
+      mcp: {
+        servers: {
+          kangram: {
+            type: "remote",
+            url: "https://kangram.example/mcp",
+            headers: { Authorization: "Bearer secret" },
+          },
+        },
+      },
+      model: "zai/glm-5.3",
+      instructions: ["AGENTS.md", { template: "x" }],
+      snapshots: false,
+      compaction: {},
+    };
+    if (!deepEqual(config.opencode, expected)) throw new Error(`unexpected section: ${JSON.stringify(config.opencode)}`);
+    if ("servers" in config || "model" in config) throw new Error("section keys must not become top-level keys");
+    // Tabs indent like spaces; inline JSON and the whole-block JSON form work.
+    const tabbed = parseBlockConfig(["opencode:", "\tmcp:", "\t\tservers: {}", "\tinstructions:", "\t\t- AGENTS.md"].join("\n"));
+    if (!deepEqual(tabbed.opencode, { mcp: { servers: {} }, instructions: ["AGENTS.md"] })) {
+      throw new Error(`tabs: ${JSON.stringify(tabbed.opencode)}`);
+    }
+    if (parseBlockConfig('opencode: {"mcp": {"servers": {}}}').opencode.mcp.servers === undefined) throw new Error("inline JSON");
+    if (parseBlockConfig('{"opencode": {"model": "a/b"}}').opencode.model !== "a/b") throw new Error("whole-block JSON");
+    // Indentation stays insignificant outside the section (existing blocks).
+    const flat = parseBlockConfig(["mcp:", "  servers: {}"].join("\n"));
+    if (!Array.isArray(flat.mcp) || !deepEqual(flat.servers, {})) throw new Error("indentation leaked outside the section");
+    // A `- item` child makes the section a list — a config error downstream.
+    if (!deepEqual(parseBlockConfig("opencode:\n  - a").opencode, ["a"])) throw new Error("list section");
+  });
+
+  check("planOpenCodeSync replaces declared keys, keeps the rest, flags odd keys (spec/018)", () => {
+    const current = { $schema: "custom", model: "a/b", mcp: { servers: { a: { type: "remote" } } }, "x-vibed": { managed: true } };
+    const desired = { mcp: { servers: { b: { type: "local", command: ["npx"] } } }, model: "a/b" };
+    const plan = planOpenCodeSync(desired, current);
+    const kindOf = (key) => plan.keys.find((entry) => entry.key === key)?.kind;
+    if (kindOf("mcp") !== "replace" || kindOf("model") !== "same") throw new Error(`kinds: ${JSON.stringify(plan.keys)}`);
+    if (plan.inSync) throw new Error("a replace is not in sync");
+    if (!deepEqual(plan.after.mcp, desired.mcp)) throw new Error("a declared key must replace the file's value wholesale");
+    if (plan.after["x-vibed"]?.managed !== true || plan.after.$schema !== "custom") throw new Error("undeclared keys must be kept");
+    if (Object.keys(plan.after).join(",") !== "$schema,model,mcp,x-vibed") throw new Error("file key order changed");
+    // Object key order inside a value does not matter.
+    const reordered = planOpenCodeSync({ mcp: { servers: { a: { type: "remote" } } } }, current);
+    if (!reordered.inSync) throw new Error("same value in another key order must count as in sync");
+    // A missing file gets the schema reference unless the block sets its own.
+    const fresh = planOpenCodeSync({ mcp: { servers: {} } }, undefined);
+    if (fresh.after.$schema !== "https://opencode.ai/config.json") throw new Error("fresh file");
+    if (fresh.keys[0].kind !== "add" || Object.keys(fresh.after)[0] !== "$schema") throw new Error("fresh file keys");
+    if (planOpenCodeSync({ $schema: "mine" }, null).after.$schema !== "mine") throw new Error("own $schema");
+    if (!planOpenCodeSync({}, { a: 1 }).inSync) throw new Error("no declared keys = in sync");
+    // Key notes: global-only, deprecated, unknown with a near match.
+    if (openCodeKeyNote("mcp") !== "") throw new Error("current key must carry no note");
+    if (!/global only/.test(openCodeKeyNote("update"))) throw new Error("update is global-only");
+    if (!/deprecated.*"agents"/.test(openCodeKeyNote("agent"))) throw new Error("agent → agents");
+    if (!/did you mean "mcp"/.test(openCodeKeyNote("mcps"))) throw new Error("mcps → mcp");
+    if (!/not a known/.test(openCodeKeyNote("nope"))) throw new Error("unknown key");
+    if (!/did you mean "mcp"/.test(planOpenCodeSync({ mcps: {} }, {}).keys[0].note)) throw new Error("plan carries the note");
+  });
+
+  check("topLevelJsonBlocks and inOpenCodeSection split by indentation (spec/018)", () => {
+    const blocks = topLevelJsonBlocks({ a: 1, b: { c: [1, 2] } });
+    if (blocks.map((block) => block.key).join(",") !== ",a,b,") throw new Error(`keys: ${blocks.map((b) => b.key)}`);
+    if (blocks[2].lines.join("|") !== '  "b": {|    "c": [|      1,|      2|    ]|  }') throw new Error("nested block lines");
+    if (blocks.at(-1).lines.join("") !== "}") throw new Error("closing brace");
+    if (deepEqual(topLevelJsonBlocks({}), [{ key: null, lines: ["{}"] }]) === false) throw new Error("empty object");
+    const lines = ["opencode:", "  mcp:", "    servers: {}", "", "  # comment", "  instructions:", "dirs:", "  - x"];
+    if (!inOpenCodeSection(lines, 1) || !inOpenCodeSection(lines, 5)) throw new Error("direct children must be in the section");
+    if (inOpenCodeSection(lines, 2)) throw new Error("a nested line is not a direct child");
+    if (inOpenCodeSection(lines, 0) || inOpenCodeSection(lines, 6) || inOpenCodeSection(lines, 7)) throw new Error("outside");
+  });
+
+  check("extractSnippetSessionConfig carries opencode: and rejects a non-object (spec/018)", () => {
+    const snippet = extractSnippetSessionConfig({ opencode: { model: "a/b" } });
+    if (snippet?.opencode?.model !== "a/b") throw new Error("opencode not carried");
+    let threw = false;
+    try {
+      extractSnippetSessionConfig({ opencode: true });
+    } catch {
+      threw = true;
+    }
+    if (!threw) throw new Error("a non-object opencode must throw");
+  });
+
+  await check("dashboard warns with a Sync button until the opencode: config is applied (spec/018)", async () => {
+    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "vibed-smoke-sync-"));
+    try {
+      const file = path.join(dir, ".opencode", "opencode.json");
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, JSON.stringify({ $schema: "custom", instructions: ["AGENTS.md"] }));
+      const desired = { instructions: ["AGENTS.md", "docs/CONVENTIONS.md"] };
+      const container = makeEl("div");
+      const dash = new SessionsDashboard(plugin, container, { dirs: [dir], opencode: desired });
+      const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("load never settled")), 3000));
+      await Promise.race([dash.mount(), timeout]);
+      const syncWarning = (notices) => notices.warnings.find((entry) => entry && typeof entry === "object" && /not applied/.test(entry.text));
+      if (!syncWarning(dash.notices)) throw new Error(`no warning: ${JSON.stringify(dash.notices)}`);
+      const findText = (el, predicate) => {
+        if (predicate(el)) return el;
+        for (const child of el.children || []) {
+          const deep = findText(child, predicate);
+          if (deep) return deep;
+        }
+        return null;
+      };
+      if (!findText(container, (el) => el.tagName === "button" && el._text === "Sync")) throw new Error("the warning has no Sync button");
+      // A malformed value and a non-OpenCode connector are errors instead.
+      const broken = new SessionsDashboard(plugin, makeEl("div"), { dirs: [dir], opencode: true });
+      broken.refreshConnectorBinding();
+      if (!broken.computeNotices().errors.some((text) => /must be an object/.test(text))) throw new Error("no error for a non-object");
+      // One key declared both ways is flagged.
+      const twice = new SessionsDashboard(plugin, makeEl("div"), { dirs: [dir], opencode: { ...desired, commands: { a: 1 } }, commands: { a: 2 } });
+      twice.refreshConnectorBinding();
+      if (!twice.computeNotices().warnings.some((text) => /"commands" declared both/.test(text))) throw new Error("no overlap warning");
+      const other = new SessionsDashboard({ ...plugin, registry: { ...plugin.registry, defaultConnector: () => ({ connector: { ...connector, kind: "claude", name: "claude" }, driver }) } }, makeEl("div"), { dirs: [dir], opencode: desired });
+      other.refreshConnectorBinding();
+      if (!other.computeNotices().errors.some((text) => /claude/.test(text))) throw new Error("no error for a non-OpenCode connector");
+      // The tool: plans the directory, applies on request, and the warning
+      // clears once the file carries the config.
+      let changes = 0;
+      const modal = new OpenCodeSyncModal({}, { directories: [dir], desired, client: null, onChange: () => (changes += 1) });
+      modal.titleEl = makeEl("div");
+      modal.contentEl = makeEl("div");
+      modal.modalEl = makeEl("div");
+      modal.onOpen();
+      if (modal.statuses[0].plan.keys[0].kind !== "replace") throw new Error("tool did not plan a replace");
+      if (!findText(modal.bodyEl, (el) => el.tagName === "button" && el._text === "Apply")) throw new Error("no Apply button");
+      await modal.apply(modal.statuses);
+      const written = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (written.$schema !== "custom" || !deepEqual(written.instructions, desired.instructions)) throw new Error(`file: ${JSON.stringify(written)}`);
+      if (changes !== 1) throw new Error("onChange not called once");
+      if (!openCodeSyncStatus(dir, desired).plan.inSync) throw new Error("status must be in sync after apply");
+      if (syncWarning(dash.computeNotices())) throw new Error("warning must clear once applied");
+      if (findText(modal.bodyEl, (el) => el.tagName === "span" && el._text === "In sync") === null) throw new Error("tool must show In sync");
+      // An unparseable (JSONC) file is reported and never written.
+      fs.writeFileSync(file, '{ "$schema": "custom", // comment\n "instructions": [] }');
+      const unreadable = openCodeSyncStatus(dir, desired);
+      if (!unreadable.error || unreadable.plan) throw new Error("JSONC must be reported as an error");
+      await modal.apply([unreadable]);
+      if (!fs.readFileSync(file, "utf8").includes("// comment")) throw new Error("an unreadable file must not be written");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   check("mergeConfigChain honors precedence; diffRootState is subset-only", () => {
