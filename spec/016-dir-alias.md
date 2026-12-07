@@ -1,6 +1,6 @@
 # spec/016 — `dir:` alias for `dirs:`
 
-Status: implemented (unreleased)
+Status: implemented (v0.23.1)
 
 ## Problem
 
