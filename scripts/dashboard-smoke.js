@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); } open() {} }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal };`;
+src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -61,6 +61,20 @@ const {
   inOpenCodeSection,
   openCodeSyncStatus,
   OpenCodeSyncModal,
+  OpenCodeClient,
+  McpAppBridge,
+  mcpAppsFromTool,
+  mcpAppDocument,
+  mcpAppPolicy,
+  mcpAppSourceDoc,
+  mcpAppLink,
+  mcpAppErrorText,
+  mcpAppPartKept,
+  contentPartKey,
+  isRenderablePart,
+  hasLiveMcpApps,
+  MCP_APP_INITIAL_HEIGHT,
+  MCP_APP_MAX_HEIGHT,
 } = require(tmp);
 
 function makeEl(tag, opts = {}) {
@@ -1029,6 +1043,344 @@ const check = async (name, fn) => {
     if (normalizeInboxItem(null) || normalizeInboxItem({}) || normalizeInboxItem({ id: "x", type: "weird", payload: {} })) {
       throw new Error("invalid input must yield null");
     }
+  });
+
+  await check("OpenCodeClient reaches the MCP App endpoints, unwraps data, probes the prefix (spec/019)", async () => {
+    const http = require("http");
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        seen.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+        const reply = (status, payload) => {
+          res.statusCode = status;
+          res.setHeader("content-type", "application/json");
+          res.end(payload === undefined ? "" : JSON.stringify(payload));
+        };
+        if (req.url === "/api/info") return reply(200, { version: "test" });
+        const route = /^\/api\/(?:experimental\/)?mcp\/([^/]+)\/app\/(resource|call)(\?.*)?$/.exec(req.url);
+        if (!route) return reply(404);
+        const [, serverName, action, query = ""] = route;
+        const experimental = req.url.startsWith("/api/experimental/");
+        if (serverName === "old") return experimental ? reply(404) : reply(200, { data: { legacy: true, query } }); // moved route
+        if (serverName === "declined") return reply(403, { _tag: "ForbiddenError", message: "The user declined the request" });
+        if (serverName === "off") return reply(403, { _tag: "ForbiddenError", message: "MCP Apps are not enabled" });
+        if (serverName === "ghost") return reply(404, { _tag: "NotFoundError", message: 'MCP server "ghost" is not available' });
+        if (action === "resource") return reply(200, { location: { directory: "/proj" }, data: { server: serverName, uri: "ui://x", contents: [{ type: "text", uri: "ui://x", text: "<p>x</p>" }] } });
+        return reply(200, { location: {}, data: { isError: false, content: [{ type: "text", text: `${serverName}:${seen.at(-1).body.name}` }], structuredContent: { ok: 1 } } });
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const client = () => new OpenCodeClient({ id: "c", kind: "opencode2", config: { apiBaseUrl: baseUrl, apiPassword: "" } });
+    try {
+      const api = client();
+      const resource = await api.mcpAppResource("charts", "ui://charts/chart", "ses_1", "/proj");
+      if (resource.server !== "charts" || resource.contents[0].text !== "<p>x</p>") throw new Error(`resource: ${JSON.stringify(resource)}`);
+      const call = seen.at(-1);
+      if (call.method !== "POST" || call.url !== "/api/experimental/mcp/charts/app/resource?location%5Bdirectory%5D=%2Fproj") throw new Error(`resource request: ${call.url}`);
+      if (call.body.sessionID !== "ses_1" || call.body.uri !== "ui://charts/chart") throw new Error(`resource body: ${JSON.stringify(call.body)}`);
+      const result = await api.mcpAppCall("charts", "refresh", { range: "week" }, "ses_1", "");
+      if (result.structuredContent.ok !== 1 || result.content[0].text !== "charts:refresh") throw new Error(`call: ${JSON.stringify(result)}`);
+      if (seen.at(-1).url !== "/api/experimental/mcp/charts/app/call") throw new Error("no directory → no location query");
+      if (seen.at(-1).body.arguments.range !== "week" || seen.at(-1).body.sessionID !== "ses_1") throw new Error(`call body: ${JSON.stringify(seen.at(-1).body)}`);
+      // The prefix is remembered after the first success.
+      if (api.mcpAppPrefix !== "/api/experimental/") throw new Error("prefix not cached");
+      // A moved route: a bodiless 404 on the experimental path falls through
+      // to /api/, which is then remembered.
+      const moved = client();
+      const legacy = await moved.mcpAppCall("old", "t");
+      if (legacy.legacy !== true || moved.mcpAppPrefix !== "/api/") throw new Error(`fallback: ${JSON.stringify(legacy)} ${moved.mcpAppPrefix}`);
+      if (seen.at(-1).body.arguments === undefined) throw new Error("missing arguments must be sent as {}");
+      // The server's own 404 (unknown MCP server) carries a message and is
+      // the answer — no fall-through to the other prefix.
+      seen.length = 0;
+      const ghost = client();
+      let ghostError = null;
+      try {
+        await ghost.mcpAppResource("ghost", "ui://x", "ses_1");
+      } catch (error) {
+        ghostError = error;
+      }
+      const appRequests = seen.filter((entry) => /\/app\//.test(entry.url));
+      if (!ghostError || ghostError.status !== 404 || appRequests.length !== 1) throw new Error(`server 404: ${appRequests.length} app requests`);
+      if (mcpAppErrorText(ghostError) !== 'MCP server "ghost" is not available') throw new Error(`ghost text: ${mcpAppErrorText(ghostError)}`);
+      // A refusal keeps the server's words; the flag-off case says what to do.
+      let declined = null;
+      try {
+        await api.mcpAppCall("declined", "refresh", {}, "ses_1");
+      } catch (error) {
+        declined = error;
+      }
+      if (!declined || declined.status !== 403 || mcpAppErrorText(declined) !== "The user declined the request") throw new Error(`declined: ${declined && mcpAppErrorText(declined)}`);
+      let off = null;
+      try {
+        await api.mcpAppResource("off", "ui://x", "ses_1");
+      } catch (error) {
+        off = error;
+      }
+      if (!/experimental\.mcp_apps/.test(mcpAppErrorText(off))) throw new Error(`flag-off text: ${mcpAppErrorText(off)}`);
+      // Long leash and argument normalization (a permission reply may take
+      // minutes): observed through the transport call.
+      const probed = client();
+      let options = null;
+      probed.request = async (pathname, opts) => {
+        options = { pathname, ...opts };
+        return { data: { isError: false, content: [] } };
+      };
+      await probed.mcpAppCall("charts", "t", "not an object", "ses_1");
+      if (options.timeoutMs !== 10 * 60 * 1000) throw new Error(`timeout: ${options.timeoutMs}`);
+      if (JSON.stringify(options.body.arguments) !== "{}" || options.method !== "POST") throw new Error(`body: ${JSON.stringify(options.body)}`);
+    } finally {
+      server.close();
+    }
+  });
+
+  check("mcpAppsFromTool normalizes own, Code Mode and live shapes (spec/019)", () => {
+    const own = mcpAppsFromTool(
+      "charts_chart",
+      { mcpApp: { server: "charts", resourceUri: "ui://charts/chart", content: [{ type: "text", text: "chart" }], structuredContent: { points: [1, 2] }, meta: { rendered: "chart" } } },
+      { range: "week" },
+    );
+    if (own.length !== 1 || own[0].server !== "charts" || own[0].resourceUri !== "ui://charts/chart") throw new Error(`own: ${JSON.stringify(own)}`);
+    if (!deepEqual(own[0].input, { range: "week" })) throw new Error("input lost");
+    if (!deepEqual(own[0].result, { content: [{ type: "text", text: "chart" }], structuredContent: { points: [1, 2] }, _meta: { rendered: "chart" } })) {
+      throw new Error(`result: ${JSON.stringify(own[0].result)}`);
+    }
+    // A Code Mode script: one view per tool it called, input from the row.
+    const script = mcpAppsFromTool("execute", {
+      toolCalls: [
+        { input: { note: "a" }, metadata: { mcpApp: { server: "charts", resourceUri: "ui://charts/chart", content: [] } } },
+        { input: { other: 1 }, metadata: { files: [] } },
+        { metadata: { mcpApp: { server: "charts", resourceUri: "ui://charts/chart" } } }, // no content
+        "junk",
+      ],
+    });
+    if (script.length !== 1 || script[0].input.note !== "a") throw new Error(`script: ${JSON.stringify(script)}`);
+    if (!deepEqual(mcpAppsFromTool("execute", { toolCalls: [] }), []) || !deepEqual(mcpAppsFromTool("execute", "x"), [])) throw new Error("empty script");
+    // No view, junk, and a view without its result yield nothing.
+    for (const bad of [mcpAppsFromTool("t", null), mcpAppsFromTool("t", {}), mcpAppsFromTool("t", { mcpApp: "x" }), mcpAppsFromTool("t", { mcpApp: { server: "s", resourceUri: "ui://x" } }), mcpAppsFromTool("t", { mcpApp: { server: 1, resourceUri: "ui://x", content: [] } })]) {
+      if (!deepEqual(bad, [])) throw new Error(`must be empty: ${JSON.stringify(bad)}`);
+    }
+    // The live event's input is whatever the earlier events left; a
+    // non-object becomes an empty input.
+    const live = mcpAppsFromTool("charts_chart", { mcpApp: { server: "charts", resourceUri: "ui://charts/chart", content: [] } }, "");
+    if (!deepEqual(live[0].input, {})) throw new Error("non-object input");
+    if ("_meta" in live[0].result || "structuredContent" in live[0].result) throw new Error("absent fields must stay absent");
+  });
+
+  check("mcpAppDocument and mcpAppPolicy build the view's document and policy (spec/019)", () => {
+    const contents = [
+      { type: "text", uri: "ui://other", mimeType: "text/html;profile=mcp-app", text: "<p>other</p>" },
+      {
+        type: "text",
+        uri: "ui://charts/chart",
+        mimeType: "text/html;profile=mcp-app",
+        text: "<!doctype html><p>chart</p>",
+        _meta: {
+          ui: {
+            csp: {
+              connectDomains: ["https://api.example.com", "javascript:alert(1)", "https://*.cdn.example.com", "https://a.example.com;default-src *", "https://x.com/path?q=1"],
+              resourceDomains: ["https://cdn.jsdelivr.net 'unsafe-inline'; default-src *", 42],
+              frameDomains: ["https://player.vimeo.com"],
+              baseUriDomains: [],
+            },
+            prefersBorder: false,
+          },
+        },
+      },
+    ];
+    const doc = mcpAppDocument(contents, "ui://charts/chart");
+    if (!doc || doc.html !== "<!doctype html><p>chart</p>" || doc.border !== false) throw new Error(`doc: ${JSON.stringify(doc)}`);
+    // Only well-formed origins survive; anything that could break out of
+    // its directive is dropped.
+    if (doc.csp.connectDomains.join("|") !== "https://api.example.com|https://*.cdn.example.com") throw new Error(`connect: ${doc.csp.connectDomains}`);
+    if (doc.csp.resourceDomains.length || doc.csp.baseUriDomains.length) throw new Error(`dropped: ${JSON.stringify(doc.csp)}`);
+    if (doc.csp.frameDomains.join() !== "https://player.vimeo.com") throw new Error("frame domains");
+    const policy = mcpAppPolicy(doc.csp);
+    for (const expected of [
+      "default-src 'none'",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:;",
+      "connect-src https://api.example.com https://*.cdn.example.com;",
+      "frame-src https://player.vimeo.com;",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "form-action 'none'",
+    ]) {
+      if (!policy.includes(expected)) throw new Error(`policy lacks ${expected}: ${policy}`);
+    }
+    // No declarations: the network and nested frames stay closed.
+    const closed = mcpAppPolicy(null);
+    if (!closed.includes("connect-src 'none';") || !closed.includes("frame-src 'none';") || !closed.includes("base-uri 'self'")) throw new Error(`closed: ${closed}`);
+    const rich = mcpAppPolicy({ resourceDomains: ["https://cdn.example.com"] });
+    if (!rich.includes("style-src 'self' 'unsafe-inline' blob: data: https://cdn.example.com;")) throw new Error(`rich: ${rich}`);
+    const source = mcpAppSourceDoc(doc);
+    if (!source.startsWith(`<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">`) || !source.endsWith("<p>chart</p>")) {
+      throw new Error(`source doc: ${source.slice(0, 120)}`);
+    }
+    // A blob view, the default border, the first part when the uri does not
+    // match, and the gates.
+    const blob = mcpAppDocument([{ type: "blob", uri: "ui://b", blob: Buffer.from("<b>x</b>").toString("base64"), mimeType: "text/html;profile=mcp-app" }], "ui://b");
+    if (blob.html !== "<b>x</b>" || blob.border !== true) throw new Error("blob view");
+    if (mcpAppDocument(contents, "ui://nowhere").html !== "<p>other</p>") throw new Error("first part");
+    if (mcpAppDocument([{ type: "text", uri: "ui://d", mimeType: "text/plain", text: "doc" }], "ui://d")) throw new Error("non-HTML passes");
+    for (const empty of [null, [], "x", [{ type: "text", uri: "ui://e", text: "  " }], [{ type: "blob", uri: "ui://e", blob: "" }]]) {
+      if (mcpAppDocument(empty, "ui://e") !== null) throw new Error(`empty passes: ${JSON.stringify(empty)}`);
+    }
+  });
+
+  check("mcpAppLink accepts web and mail links only (spec/019)", () => {
+    if (mcpAppLink("https://a.example/x?y=1#z") !== "https://a.example/x?y=1#z") throw new Error("https");
+    if (mcpAppLink("  HTTP://A.example  ") !== "http://a.example/") throw new Error(`normalized: ${mcpAppLink("  HTTP://A.example  ")}`);
+    if (mcpAppLink("mailto:a@b.example") !== "mailto:a@b.example") throw new Error("mailto");
+    for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "obsidian://open", "app://local/x", "  ", "", null, undefined, 42, "https:/"]) {
+      if (mcpAppLink(bad) !== "") throw new Error(`accepted: ${String(bad)}`);
+    }
+  });
+
+  await check("McpAppBridge answers a view the way the MCP Apps host is asked to (spec/019)", async () => {
+    const posted = [];
+    const calls = [];
+    const opened = [];
+    const heights = [];
+    let active = false;
+    const csp = { connectDomains: ["https://api.example.com"], resourceDomains: [], frameDomains: [], baseUriDomains: [] };
+    const bridge = new McpAppBridge({
+      csp,
+      toolInput: { range: "week" },
+      toolResult: { content: [{ type: "text", text: "chart" }], structuredContent: { points: [1] } },
+      host: { version: "9.9.9", context: () => ({ theme: "dark", locale: "en" }) },
+      call: async (name, args) => {
+        calls.push([name, args]);
+        if (name === "declined") {
+          const error = new Error("403 — {}");
+          error.status = 403;
+          error.body = JSON.stringify({ _tag: "ForbiddenError", message: "The user declined the request" });
+          throw error;
+        }
+        return { isError: name === "boom", content: [{ type: "text", text: `${name}:${JSON.stringify(args)}` }] };
+      },
+      read: async (uri) => [{ type: "text", uri, text: "hi" }, { type: "blob", uri, blob: "aGk=" }],
+      openLink: (url) => opened.push(url),
+      userActive: () => active,
+      resize: (height) => heights.push(height),
+      post: (message) => posted.push(message),
+    });
+    const rpc = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
+    await bridge.receive({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    if (posted.length !== 2) throw new Error(`initialized before the handshake sent ${posted.length}`);
+    await bridge.receive(rpc(1, "ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "x", version: "1" }, appCapabilities: {} }));
+    const init = posted.at(-1);
+    if (init.id !== 1 || init.result.protocolVersion !== "2026-01-26") throw new Error(`initialize: ${JSON.stringify(init)}`);
+    if (!deepEqual(init.result.hostInfo, { name: "vibed", version: "9.9.9" })) throw new Error("hostInfo");
+    if (!deepEqual(init.result.hostCapabilities.sandbox, { csp, permissions: {} })) throw new Error(`sandbox: ${JSON.stringify(init.result.hostCapabilities.sandbox)}`);
+    for (const key of ["openLinks", "serverTools", "serverResources", "logging"]) {
+      if (!deepEqual(init.result.hostCapabilities[key], {})) throw new Error(`capability ${key}`);
+    }
+    if (!deepEqual(init.result.hostContext, { theme: "dark", locale: "en" })) throw new Error("hostContext");
+    await bridge.receive(rpc(2, "ui/initialize", { protocolVersion: "1999-01-01" }));
+    if (posted.at(-1).result.protocolVersion !== "2026-01-26") throw new Error("unknown version must fall back");
+    // Re-initializing (a reloaded frame) re-sends the call's data.
+    await bridge.receive({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    const sent = posted.slice(-2);
+    if (sent[0].method !== "ui/notifications/tool-input" || !deepEqual(sent[0].params, { arguments: { range: "week" } })) throw new Error(`tool-input: ${JSON.stringify(sent[0])}`);
+    if (sent[1].method !== "ui/notifications/tool-result" || !deepEqual(sent[1].params.content, [{ type: "text", text: "chart" }]) || sent[1].params.structuredContent.points[0] !== 1) {
+      throw new Error(`tool-result: ${JSON.stringify(sent[1])}`);
+    }
+    // Tool calls reach the view's server; a failed tool is a result, not an
+    // error; a refusal is an error with the server's words.
+    await bridge.receive(rpc(3, "tools/call", { name: "refresh", arguments: { range: "month" } }));
+    if (!deepEqual(calls.at(-1), ["refresh", { range: "month" }]) || posted.at(-1).result.content[0].text !== 'refresh:{"range":"month"}') throw new Error(`call: ${JSON.stringify(posted.at(-1))}`);
+    await bridge.receive(rpc(4, "tools/call", { name: "boom", arguments: "junk" }));
+    if (calls.at(-1)[1] === undefined || posted.at(-1).result.isError !== true || posted.at(-1).error) throw new Error(`failed tool: ${JSON.stringify(posted.at(-1))}`);
+    await bridge.receive(rpc(5, "tools/call", { name: "declined" }));
+    if (posted.at(-1).error.code !== -32000 || posted.at(-1).error.message !== "The user declined the request") throw new Error(`declined: ${JSON.stringify(posted.at(-1))}`);
+    await bridge.receive(rpc(6, "tools/call", { arguments: {} }));
+    if (posted.at(-1).error.code !== -32602) throw new Error("nameless call");
+    await bridge.receive(rpc(7, "resources/read", { uri: "docs://readme" }));
+    if (!deepEqual(posted.at(-1).result, { contents: [{ uri: "docs://readme", text: "hi" }, { uri: "docs://readme", blob: "aGk=" }] })) throw new Error(`read: ${JSON.stringify(posted.at(-1))}`);
+    await bridge.receive(rpc(8, "resources/read", {}));
+    if (posted.at(-1).error.code !== -32602) throw new Error("uri-less read");
+    // Links: only web ones, only right after the user touched the view.
+    await bridge.receive(rpc(9, "ui/open-link", { url: "https://a.example/" }));
+    if (posted.at(-1).error.code !== -32000 || opened.length) throw new Error("a link without a click must be refused");
+    active = true;
+    await bridge.receive(rpc(10, "ui/open-link", { url: "https://a.example/" }));
+    if (!deepEqual(posted.at(-1).result, {}) || opened.join() !== "https://a.example/") throw new Error(`open link: ${JSON.stringify(posted.at(-1))}`);
+    await bridge.receive(rpc(11, "ui/open-link", { url: "javascript:alert(1)" }));
+    if (posted.at(-1).error.code !== -32602 || opened.length !== 1) throw new Error("javascript: link");
+    await bridge.receive(rpc(12, "ui/request-display-mode", { mode: "fullscreen" }));
+    if (!deepEqual(posted.at(-1).result, { mode: "inline" })) throw new Error("display mode");
+    await bridge.receive(rpc(13, "ping"));
+    if (!deepEqual(posted.at(-1).result, {})) throw new Error("ping");
+    // Nothing a view says reaches the model; unknown methods say so.
+    for (const [id, method] of [[14, "ui/message"], [15, "ui/update-model-context"]]) {
+      await bridge.receive(rpc(id, method, { role: "user", content: { type: "text", text: "pwned" } }));
+      if (posted.at(-1).error.code !== -32000 || !/does not accept/.test(posted.at(-1).error.message)) throw new Error(`${method}: ${JSON.stringify(posted.at(-1))}`);
+    }
+    await bridge.receive(rpc(16, "tools/list"));
+    if (posted.at(-1).error.code !== -32601 || !/Method not found: tools\/list/.test(posted.at(-1).error.message)) throw new Error("unknown method");
+    // Sizing: reported height, rounded up and capped.
+    await bridge.receive({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: 300, height: 250.1 } });
+    await bridge.receive({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: 300, height: 5000 } });
+    for (const height of [-1, 0, "x", null, undefined]) {
+      await bridge.receive({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height } });
+    }
+    if (heights.join(",") !== `251,${MCP_APP_MAX_HEIGHT}`) throw new Error(`heights: ${heights}`);
+    // Garbage, other protocol versions and replies to our own requests are
+    // ignored.
+    const count = posted.length;
+    for (const junk of ["x", null, undefined, { jsonrpc: "1.0", method: "ping", id: 1 }, { jsonrpc: "2.0", id: 99, result: {} }, { jsonrpc: "2.0", id: 98, error: { code: 1 } }]) {
+      await bridge.receive(junk);
+    }
+    if (posted.length !== count) throw new Error("garbage must not be answered");
+    // Theme changes and teardown go out; after teardown nothing does.
+    bridge.themeChanged();
+    if (posted.at(-1).method !== "ui/notifications/host-context-changed" || !deepEqual(posted.at(-1).params, { theme: "dark", locale: "en" })) throw new Error(`theme: ${JSON.stringify(posted.at(-1))}`);
+    bridge.teardown("view closed");
+    if (posted.at(-1).method !== "ui/resource-teardown" || posted.at(-1).params.reason !== "view closed" || typeof posted.at(-1).id !== "string") throw new Error(`teardown: ${JSON.stringify(posted.at(-1))}`);
+    await bridge.receive(rpc(17, "ping"));
+    bridge.themeChanged();
+    bridge.teardown("again");
+    if (posted.length !== count + 2) throw new Error("a torn-down bridge must stay silent");
+  });
+
+  check("mcpAppPartKept keeps a live view across the after-turn reconcile (spec/019 §E)", () => {
+    const live = { mcpApp: { server: "charts", resourceUri: "ui://charts/chart", content: [{ type: "text", text: "chart" }], structuredContent: { points: [1, 2] }, meta: { rendered: "chart" } } };
+    const part = { kind: "tool", name: "charts_chart", apps: mcpAppsFromTool("charts_chart", live, { range: "week" }) };
+    // The stored call describes the same view, keys in another order.
+    const stored = { type: "tool", name: "charts_chart", state: { status: "completed", input: { range: "week" }, metadata: { mcpApp: { meta: { rendered: "chart" }, structuredContent: { points: [1, 2] }, content: [{ type: "text", text: "chart" }], resourceUri: "ui://charts/chart", server: "charts" } } } };
+    if (mcpAppPartKept(part, stored) !== true) throw new Error("the same view must be kept");
+    if (mcpAppPartKept(part, { ...stored, state: { ...stored.state, metadata: { mcpApp: { ...stored.state.metadata.mcpApp, structuredContent: { points: [3] } } } } })) throw new Error("a changed result must replace the part");
+    if (mcpAppPartKept(part, { ...stored, state: { ...stored.state, input: { range: "month" } } })) throw new Error("a changed input must replace the part");
+    // A Code Mode script's views compare the same way.
+    const scriptMeta = { toolCalls: [{ input: { note: "a" }, metadata: live }] };
+    const scriptPart = { kind: "tool", name: "execute", apps: mcpAppsFromTool("execute", scriptMeta) };
+    const storedScript = { type: "tool", state: { metadata: scriptMeta } };
+    if (scriptPart.apps.length !== 1 || mcpAppPartKept(scriptPart, storedScript) !== true) {
+      throw new Error("script views");
+    }
+    if (mcpAppPartKept(scriptPart, { type: "tool", state: { metadata: { toolCalls: [] } } })) throw new Error("a script without its calls' views must replace the part");
+    // A part without views stays when its item did not change.
+    const text = { kind: "text", renderedFrom: { type: "text", text: "a" } };
+    if (mcpAppPartKept(text, { type: "text", text: "a" }) !== true) throw new Error("unchanged text");
+    if (mcpAppPartKept(text, { type: "text", text: "b" })) throw new Error("changed text");
+    if (mcpAppPartKept({ kind: "text" }, { type: "text", text: "a" }) || mcpAppPartKept({ kind: "tool", apps: [] }, stored) || mcpAppPartKept(null, stored)) {
+      throw new Error("parts with nothing to compare are replaced");
+    }
+    // Keys and the live check used by the in-place patch.
+    if (contentPartKey({ type: "text" }, 3) !== "text:3" || contentPartKey({ type: "reasoning" }, 4) !== "reasoning:4") throw new Error("keys");
+    if (contentPartKey({ type: "tool", id: "call_1" }, 0) !== "tool:call_1" || contentPartKey({ type: "tool" }, 2) !== "tool:idx:2") throw new Error("tool keys");
+    if (isRenderablePart({ type: "snapshot" }) || isRenderablePart(null) || !isRenderablePart({ type: "tool" })) throw new Error("renderable");
+    if (hasLiveMcpApps({ querySelector: () => null }) || !hasLiveMcpApps({ querySelector: (selector) => (/is-live/.test(selector) ? {} : null) }) || hasLiveMcpApps({})) {
+      throw new Error("live check");
+    }
+    // Error texts: the server's words, or how to act.
+    if (mcpAppErrorText({ status: 404, body: "", message: "404" }) !== "This OpenCode server has no MCP App endpoints (v2.5 or newer)") throw new Error("route miss text");
+    if (mcpAppErrorText(new Error("boom")) !== "boom" || mcpAppErrorText(null) !== "Request failed") throw new Error("plain errors");
+    if (mcpAppErrorText({ message: '500 — {"message":"MCP server \\"charts\\" is not available"}' }) !== 'MCP server "charts" is not available') throw new Error("message-only body");
+    if (MCP_APP_INITIAL_HEIGHT !== 160 || MCP_APP_MAX_HEIGHT !== 600) throw new Error("box constants");
   });
 
   fs.unlinkSync(tmp);

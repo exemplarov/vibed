@@ -1208,6 +1208,80 @@
   cursor: pointer;
 }
 
+/* MCP Apps (spec/019): the view an MCP server attached to a tool call,
+ * drawn under the call in a sandboxed frame. The box starts at a fixed
+ * height and grows with the view (capped — the view then scrolls inside). */
+.oc-tool-apps {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.4rem 0 0.1rem;
+}
+
+.oc-tool-apps:empty {
+  display: none;
+}
+
+.oc-mcp-app {
+  height: 160px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.oc-mcp-app.has-no-border {
+  border-color: transparent;
+}
+
+.oc-mcp-app-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.oc-mcp-app-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 100%;
+  padding: 0 0.75rem;
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+  text-align: center;
+}
+
+.oc-mcp-app-status.is-error {
+  color: var(--text-error);
+}
+
+.oc-mcp-app-spinner {
+  width: 0.8rem;
+  height: 0.8rem;
+  flex-shrink: 0;
+  border: 2px solid var(--background-modifier-border);
+  border-top-color: var(--text-muted);
+  border-radius: 50%;
+  animation: oc-spin 0.9s linear infinite;
+}
+
+.oc-mcp-app-retry {
+  flex-shrink: 0;
+  font-size: var(--font-smallest);
+  padding: 0.1rem 0.5rem;
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.oc-mcp-app-retry:hover {
+  background: var(--background-modifier-hover);
+}
+
 /* Find bar (Ctrl/Cmd+F): browser-style overlay on the transcript's
  * top-right corner. */
 .oc-findbar {

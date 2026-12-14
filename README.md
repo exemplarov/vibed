@@ -79,6 +79,7 @@ seconds. Very large transcripts (>128 MB) are refused with a clear message.
 - **Slash commands**: type `/` in the composer to get the TUI's command menu — filter by name, `↑`/`↓` to move, `Tab`/`Enter` to complete (an exact name sends right away). Commands run server-side via the command endpoint with arguments, multi-line included; unknown `/names` are sent as plain prompts, like the TUI.
 - **Prompt history**: the composer keeps your prompts recallable. `↑`/`↓` walk them TUI-style (from the input's start/end; a manual edit breaks the walk, cycling past the newest restores your draft), and the clock button — or `Ctrl/Cmd+↑` — opens a popup with a filter field listing recent prompts: this window's send attempts (including ones that failed before reaching the server — a missing working directory, an unreachable server) merged with the session's loaded transcript, newest first, deduplicated. A failed send puts the prompt back into the composer instead of dropping it; if you typed something new meanwhile, it stays in history.
 - **Session environment popup**: a header button shows what the server provides for the session's directory — MCP servers with live statuses (connect/disconnect inline, errors shown, display names where the server has them; statuses update on their own while the popup is open), slash commands, and skills. Same picture as the TUI sidebar, one Refresh away.
+- **MCP Apps**: a tool whose MCP server attaches an interactive view to it (OpenCode v2.5+, with `experimental.mcp_apps: true`) draws that view under the call in the chat — the same sandboxed frame OpenCode's desktop app shows. The view cannot see the vault, reaches the network only on the origins its server declares, and calls back only into its own server through OpenCode under the session's permissions (an approval shows the usual banner). Views follow the vault theme, load as you scroll to them, and survive the after-turn refresh.
 - **Find in chat**: `Ctrl+F` / `Cmd+F` opens a browser-style find bar over the transcript — live match count, all-matches highlighting, `Enter`/`Shift+Enter` (also `F3`, `Cmd/Ctrl+G`) to navigate with wrap-around, `Aa` toggles case sensitivity, `Esc` closes and restores focus. Searches exactly what's on screen: collapsed Thinking / tool Input / Output sections are skipped until you expand them (expanding re-runs the search live), and streaming or newly paged-in messages refresh the results automatically.
 - **Prompt & stop**: send messages to a session and interrupt a running one right from the composer (OpenCode v2 connectors). Sent-but-unprocessed prompts are highlighted (dashed bubble, "Queued"/"Sent" status) and pinned at the bottom of the transcript until the session picks them up — cancel one, recall it back into the composer, or flip it between *steer* (joins the running turn) and *queue* (waits for idle). While a turn runs, a **Queue ⌘↵** button appears beside Send (mirroring `Ctrl/Cmd+Enter`); queued compactions show as cancellable rows too.
 - **New sessions**: the *New OpenCode session* command picks one of your configured directories and starts a draft chat; the server session is created with your first message. Each directory card carries a **⋮ menu** with the working-directory actions — copy path, open in the file manager, open in a terminal — so you can inspect a candidate before picking it.
@@ -389,6 +390,13 @@ transparency, it does access:
   (`~/.local/state/opencode/service.json`) for live streaming, chat, prompts,
   and approvals. With a remote *Server URL override*, the plugin talks to that
   host only — and nothing else.
+- **MCP App views**: with OpenCode's `mcp_apps` flag on, the HTML an MCP
+  server attaches to a tool runs inside Obsidian — in a sandboxed frame with
+  no origin of its own (no access to the vault or its storage) and a content
+  security policy that keeps the network closed except for the origins the
+  server declares. The view's tool and resource calls go through the
+  OpenCode server, under the session's permissions; links open only after a
+  click in the view, and only http(s)/mailto.
 - **Helper binaries**: the system `sqlite3` binary (path configurable) and an
   optional `zstd` for Codex transcripts are spawned locally, detached — as are
   the file-manager/terminal helpers behind the ⋮ menu's directory actions and,
@@ -460,6 +468,8 @@ Idle. OpenCode v1 uses the message-table variant of the v2 fallback.
 Plain single-file plugin, no build step (`main.js` is hand-written ES2022).
 `node --check main.js` to syntax-check; `node scripts/dashboard-smoke.js`
 runs the dashboard mount/load/render paths against a stubbed DOM (run it
-before releases). Design docs live in `spec/`.
+before releases). `scripts/mcp-app-probe.js` is a dependency-free MCP server
+with an app view, for checking MCP Apps by hand (its header has the config).
+Design docs live in `spec/`.
 Excluded from the repo: `data.json` (local settings) and `.hotreload` (dev
 marker).

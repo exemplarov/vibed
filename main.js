@@ -1400,6 +1400,29 @@ opencode:
 - Apply it with the sync tool (above); the server reloads its config on apply
 - Once a session is open, the header's **Session environment** button lists the directory's servers with live statuses and connect/disconnect
 
+#### MCP Apps
+
+Some servers attach an interactive **view** to a tool — a chart, a form, a dashboard (the [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension). OpenCode turns the views on only with its \`mcp_apps\` flag:
+
+\`\`\`\`yaml
+\`\`\`vibed
+dirs:
+  - ~/spaces/my-project
+opencode:
+  mcp:
+    servers:
+      charts:
+        type: local
+        command: ["npx", "-y", "charts-server"]
+  experimental:
+    mcp_apps: true
+\`\`\`
+\`\`\`\`
+
+- A call to such a tool then draws its view under the call in the chat: sandboxed (no access to the vault, network limited to the origins the server declares), calling back only into its own server through OpenCode — with the session's permissions, so an approval shows the usual banner
+- The raw Input / Output sections stay below the view; the view follows the vault theme
+- Tools a server shows only to its view are hidden from the model while the flag is on
+
 ### Legacy per-key config (deprecated)
 
 Older blocks declare directory config with single keys — \`mcp\`, \`commands\`, \`agents\`, \`providers\`, \`references\`, \`default_agent\`. They still work: at session start vibed diffs them against the live OpenCode config and asks for consent before writing \`.opencode/opencode.json\`. Prefer \`opencode:\`. \`skills\` stays: besides skill sources it accepts \`{id, install}\` entries, which run installers on consent.
@@ -1658,7 +1681,7 @@ const OPENCODE_CONFIG_KEYS = [
   { key: "timezone", detail: "IANA time zone for schedules (default: the server's local zone)" },
   { key: "enterprise", detail: "Enterprise sharing service configuration" },
   { key: "update", detail: "Update checks — global only, project values are ignored" },
-  { key: "experimental", detail: "Experimental settings" },
+  { key: "experimental", detail: "Experimental settings — e.g. mcp_apps: true shows MCP App views" },
 ];
 
 // Keys OpenCode V2 still reads but marks deprecated (its V1 names), with
@@ -2179,6 +2202,7 @@ class OpenCodeClient {
     // per-server actions moved off /api/experimental/….
     this.commandShape = null;
     this.mcpActionPrefix = null;
+    this.mcpAppPrefix = null;
   }
 
   invalidate() {
@@ -2266,7 +2290,12 @@ class OpenCodeClient {
     if (res.status === 401) this.invalidate();
     if (res.status < 200 || res.status >= 300) {
       const detail = res.body ? ` — ${res.body.slice(0, 200)}` : "";
-      throw new Error(`${res.status}${detail}`);
+      const error = new Error(`${res.status}${detail}`);
+      // Callers that show a server's own words (an MCP App refusal is
+      // `403 {message}`) read these instead of parsing the message.
+      error.status = res.status;
+      error.body = res.body;
+      throw error;
     }
     if (res.status === 204) return null;
     const contentType = String(res.headers["content-type"] || "");
@@ -2570,6 +2599,57 @@ class OpenCodeClient {
       }
     }
     throw lastError;
+  }
+
+  // MCP Apps (OpenCode v2.5+, spec/019): the view an MCP server attaches to
+  // one of its tools, and the calls that view makes back into its server.
+  // Both live under the experimental MCP routes (same prefix probing as the
+  // per-server actions) and are off unless the server runs with the
+  // `mcp_apps` flag — a refusal arrives as 403 {message}. A call may wait
+  // on a permission reply in the chat's own banner, so both get a long
+  // leash rather than the default 15 s.
+  async mcpAppRequest(suffix, body) {
+    const prefixes = this.mcpAppPrefix ? [this.mcpAppPrefix] : ["/api/experimental/", "/api/"];
+    let lastError = null;
+    for (const prefix of prefixes) {
+      try {
+        const response = await this.request(`${prefix}${suffix}`, {
+          method: "POST",
+          body,
+          timeoutMs: 10 * 60 * 1000,
+        });
+        if (!this.mcpAppPrefix) this.mcpAppPrefix = prefix;
+        return response;
+      } catch (error) {
+        // Only a wrong path (404/405 with no body) justifies the next
+        // prefix; the server's own 404s (unknown session or MCP server)
+        // carry a message and are the answer.
+        if (!/^40[45]/.test(String(error.message)) || mcpAppServerMessage(error)) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+
+  // A resource of `server` for its app view — the view's own `ui://`
+  // document, or anything else (which the server asks permission for, as
+  // the read_mcp_resource tool does). Resolves to `{server, uri, contents}`.
+  async mcpAppResource(server, uri, sessionId, directory) {
+    const suffix = `mcp/${encodeURIComponent(server)}/app/resource${this.locationQuery(directory || "")}`;
+    const response = await this.mcpAppRequest(suffix, { sessionID: sessionId, uri });
+    return response?.data ?? response;
+  }
+
+  // Calls `name` on `server` for its view. Only tools the server lets its
+  // app call run; a failed call still resolves, with `isError: true`.
+  async mcpAppCall(server, name, args, sessionId, directory) {
+    const suffix = `mcp/${encodeURIComponent(server)}/app/call${this.locationQuery(directory || "")}`;
+    const response = await this.mcpAppRequest(suffix, {
+      sessionID: sessionId,
+      name,
+      arguments: isPlainObject(args) ? args : {},
+    });
+    return response?.data ?? response;
   }
 
   interrupt(sessionId) {
@@ -6373,6 +6453,369 @@ class McpStatusHub {
 }
 
 // ---------------------------------------------------------------------------
+// MCP Apps (spec/019). With the `mcp_apps` flag an MCP server can attach a
+// `ui://` HTML view to a tool (the io.modelcontextprotocol/ui extension);
+// the call's result then carries `metadata.mcpApp` and the chat draws the
+// view under the call, in a sandboxed frame that talks JSON-RPC to this
+// host. Everything below is pure (the frame hands the bridge what the view
+// posts and sends back what it returns), so the smoke test can drive it.
+// ---------------------------------------------------------------------------
+
+const MCP_APP_PROTOCOL = "2026-01-26";
+// ext-apps 1.x views announce the first; the wire protocol is unchanged.
+const MCP_APP_PROTOCOLS = new Set([MCP_APP_PROTOCOL, "2025-11-21"]);
+// How tall a view's box starts, in px, until the view reports its own
+// size — and the tallest it grows in the transcript (it scrolls inside).
+const MCP_APP_INITIAL_HEIGHT = 160;
+const MCP_APP_MAX_HEIGHT = 600;
+// An origin, optionally with a wildcard subdomain or port. Anything else
+// could break out of its CSP directive.
+const MCP_APP_SOURCE = /^(?:https?|wss?):\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::(?:\d+|\*))?(?:\/[\w\-./~%]*)?$/i;
+const MCP_APP_LINK_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+// The server states an MCP App refusal in a JSON body ({message}); the
+// message alone ("" when none arrives — a route miss is a bodiless 404).
+function mcpAppServerMessage(error) {
+  const raw = error?.body ?? String(error?.message || "").replace(/^\d{3} — /, "");
+  try {
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) && typeof parsed.message === "string" ? parsed.message : "";
+  } catch {
+    return "";
+  }
+}
+
+// What a failed MCP App request shows: the server's own words, or how to
+// act on the two a user can fix.
+function mcpAppErrorText(error) {
+  const message = mcpAppServerMessage(error);
+  if (message) {
+    return /MCP Apps are not enabled/i.test(message)
+      ? "MCP Apps are off on this server — set experimental.mcp_apps: true (or OPENCODE_FLAGS=mcp_apps) and reload its config"
+      : message;
+  }
+  if (error?.status === 404) return "This OpenCode server has no MCP App endpoints (v2.5 or newer)";
+  const text = String(error?.message || error || "Request failed").replace(/^\d{3} — /, "").trim();
+  return text || "Request failed";
+}
+
+// One view a tool call carries: where it lives and the input + result it
+// draws. `metadata.mcpApp` = {server, resourceUri, content, structuredContent?,
+// meta?}; `meta` reaches the view as the call result's `_meta`.
+function mcpAppDescriptor(metadata, input) {
+  const app = metadata?.mcpApp;
+  if (!isPlainObject(app)) return null;
+  if (typeof app.server !== "string" || typeof app.resourceUri !== "string") return null;
+  if (!Array.isArray(app.content)) return null;
+  const result = { content: app.content };
+  if (app.structuredContent !== undefined) result.structuredContent = app.structuredContent;
+  if (app.meta !== undefined) result._meta = app.meta;
+  return { server: app.server, resourceUri: app.resourceUri, input: isPlainObject(input) ? input : {}, result };
+}
+
+// The views a call shows: its own, or — for a Code Mode `execute` script —
+// one per tool the script called (`metadata.toolCalls[]`, input from the
+// row). Stored parts pass `state.metadata`/`state.input`; the live
+// `session.tool.success` event passes `data.metadata` and the input the
+// earlier `tool.called` event left on the part.
+function mcpAppsFromTool(name, metadata, input) {
+  const apps = [];
+  if (name === "execute") {
+    for (const row of Array.isArray(metadata?.toolCalls) ? metadata.toolCalls : []) {
+      const app = mcpAppDescriptor(row?.metadata, row?.input);
+      if (app) apps.push(app);
+    }
+    return apps;
+  }
+  const app = mcpAppDescriptor(metadata, input);
+  if (app) apps.push(app);
+  return apps;
+}
+
+function mcpAppCspSources(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((entry) => typeof entry === "string" && MCP_APP_SOURCE.test(entry)).map((entry) => entry);
+}
+
+// The view in a resource read's answer, or null when the server sent no
+// HTML for it. `csp` holds only the origins the server declared for the
+// view; everything else stays closed.
+function mcpAppDocument(contents, uri) {
+  const parts = Array.isArray(contents) ? contents : [];
+  const part = parts.find((entry) => entry?.uri === uri) || parts[0];
+  if (!isPlainObject(part)) return null;
+  const mimeType = typeof part.mimeType === "string" ? part.mimeType : "";
+  if (mimeType && !mimeType.startsWith("text/html")) return null;
+  let html = "";
+  if (typeof part.text === "string") html = part.text;
+  else if (typeof part.blob === "string" && part.blob) {
+    try {
+      html = Buffer.from(part.blob, "base64").toString("utf8");
+    } catch {
+      return null;
+    }
+  }
+  if (!html.trim()) return null;
+  const ui = isPlainObject(part._meta?.ui) ? part._meta.ui : {};
+  const declared = isPlainObject(ui.csp) ? ui.csp : {};
+  return {
+    html,
+    border: ui.prefersBorder !== false,
+    csp: {
+      connectDomains: mcpAppCspSources(declared.connectDomains),
+      resourceDomains: mcpAppCspSources(declared.resourceDomains),
+      frameDomains: mcpAppCspSources(declared.frameDomains),
+      baseUriDomains: mcpAppCspSources(declared.baseUriDomains),
+    },
+  };
+}
+
+// The view document's policy: code may run however the view bundles it,
+// while the network and nested frames stay closed to undeclared origins.
+function mcpAppPolicy(csp) {
+  const domains = csp || {};
+  const list = (key) => (Array.isArray(domains[key]) ? domains[key] : []).join(" ");
+  const directive = (name, values) => `${name} ${values}`.trim();
+  const resources = list("resourceDomains");
+  return [
+    "default-src 'none'",
+    directive("script-src", `'self' 'unsafe-inline' 'unsafe-eval' blob: data: ${resources}`),
+    directive("style-src", `'self' 'unsafe-inline' blob: data: ${resources}`),
+    directive("img-src", `'self' data: blob: ${resources}`),
+    directive("font-src", `'self' data: blob: ${resources}`),
+    directive("media-src", `'self' data: blob: ${resources}`),
+    directive("worker-src", `'self' blob: ${resources}`),
+    directive("connect-src", list("connectDomains") || "'none'"),
+    directive("frame-src", list("frameDomains") || "'none'"),
+    "object-src 'none'",
+    "form-action 'none'",
+    directive("base-uri", list("baseUriDomains") || "'self'"),
+  ].join("; ");
+}
+
+// The srcdoc the frame loads: the policy first, then the view.
+function mcpAppSourceDoc(document) {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${mcpAppPolicy(document.csp).replaceAll('"', "&quot;")}">${document.html}`;
+}
+
+// A link a view may open: http(s) or mailto, nothing else.
+function mcpAppLink(url) {
+  try {
+    const parsed = new URL(String(url ?? "").trim());
+    return MCP_APP_LINK_SCHEMES.has(parsed.protocol) ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
+// The MCP Apps style variables, mapped from the vault theme so a view that
+// uses them (var(--color-background-primary), …) matches the chat. Only
+// variables the theme actually defines are passed.
+function mcpAppStyleVariables(root) {
+  if (typeof getComputedStyle !== "function") return {};
+  const style = getComputedStyle(root || document.body);
+  const read = (name) => String(style.getPropertyValue(name) || "").trim();
+  const variables = {};
+  const sources = {
+    "--color-background-primary": "--background-primary",
+    "--color-background-secondary": "--background-secondary",
+    "--color-background-tertiary": "--background-tertiary",
+    "--color-text-primary": "--text-normal",
+    "--color-text-secondary": "--text-muted",
+    "--color-text-tertiary": "--text-faint",
+    "--color-text-info": "--color-blue",
+    "--color-text-danger": "--text-error",
+    "--color-text-success": "--color-green",
+    "--color-text-warning": "--color-orange",
+    "--color-border-primary": "--background-modifier-border",
+    "--color-border-secondary": "--background-modifier-border-hover",
+    "--font-sans": "--font-interface-theme",
+    "--font-mono": "--font-monospace",
+    "--border-radius-sm": "--radius-s",
+    "--border-radius-md": "--radius-m",
+    "--border-radius-lg": "--radius-l",
+  };
+  for (const [target, source] of Object.entries(sources)) {
+    const value = read(source);
+    if (value) variables[target] = value;
+  }
+  return variables;
+}
+
+// RPC failure with a code, as the bridge raises them internally.
+function mcpAppRpcError(code, message) {
+  const error = new Error(message);
+  error.rpcCode = code;
+  return error;
+}
+
+// Answers a view's JSON-RPC messages the way the MCP Apps extension asks a
+// host to. `call(name, args)` → the server's call result; `read(uri)` → the
+// resource's contents; `post(message)` delivers to the view; `resize(px)`;
+// `openLink(url)`; `userActive()` tells whether the user just interacted
+// (a view may not open a link on its own); `host` is `{ version, context }`
+// with `context()` building the current host context.
+class McpAppBridge {
+  constructor({ csp, toolInput, toolResult, host, call, read, openLink, userActive, resize, post }) {
+    this.csp = csp;
+    this.toolInput = toolInput;
+    this.toolResult = toolResult;
+    this.host = host;
+    this.callTool = call;
+    this.readResource = read;
+    this.openLink = openLink;
+    this.userActive = userActive || (() => true);
+    this.resize = resize;
+    this.post = post;
+    this.closed = false;
+    this.teardownId = 0;
+  }
+
+  // A reloaded view initializes again: the input and result are re-sent.
+  sendToolData() {
+    this.post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: this.toolInput } });
+    this.post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: this.toolResult });
+  }
+
+  async receive(message) {
+    if (this.closed || !isPlainObject(message) || message.jsonrpc !== "2.0") return;
+    if (typeof message.method !== "string") return; // a reply to one of ours
+    const params = isPlainObject(message.params) ? message.params : {};
+    if (message.id === undefined || message.id === null) {
+      if (message.method === "ui/notifications/initialized") this.sendToolData();
+      else if (message.method === "ui/notifications/size-changed") {
+        const height = Number(params.height);
+        if (Number.isFinite(height) && height > 0) this.resize(Math.min(Math.ceil(height), MCP_APP_MAX_HEIGHT));
+      }
+      return;
+    }
+    let response;
+    try {
+      response = { jsonrpc: "2.0", id: message.id, result: await this.request(message.method, params) };
+    } catch (error) {
+      const own = typeof error.rpcCode === "number";
+      response = {
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: own ? error.rpcCode : -32000, message: own ? error.message : mcpAppErrorText(error) },
+      };
+    }
+    this.post(response);
+  }
+
+  // The vault theme changed: the view merges the new context into its own.
+  themeChanged() {
+    if (this.closed) return;
+    this.post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: this.host.context() });
+  }
+
+  // Asked of the view before the frame goes (not waited on — the DOM
+  // removal that triggers it is synchronous).
+  teardown(reason) {
+    if (this.closed) return;
+    this.closed = true;
+    this.teardownId += 1;
+    this.post({ jsonrpc: "2.0", id: `teardown-${this.teardownId}`, method: "ui/resource-teardown", params: { reason } });
+  }
+
+  async request(method, params) {
+    if (method === "ui/initialize") return this.initialize(params);
+    if (method === "ping") return {};
+    if (method === "tools/call") {
+      if (typeof params.name !== "string" || !params.name) throw mcpAppRpcError(-32602, "tools/call needs a tool name");
+      return this.callTool(params.name, isPlainObject(params.arguments) ? params.arguments : {});
+    }
+    if (method === "resources/read") {
+      if (typeof params.uri !== "string" || !params.uri) throw mcpAppRpcError(-32602, "resources/read needs a uri");
+      const contents = await this.readResource(params.uri);
+      return {
+        // The transport-only `type` (text|blob) is not part of the
+        // resource contents a client reads.
+        contents: (Array.isArray(contents) ? contents : []).map((part) => {
+          if (!isPlainObject(part)) return part;
+          const { type, ...rest } = part;
+          return rest;
+        }),
+      };
+    }
+    if (method === "ui/open-link") {
+      const url = mcpAppLink(params.url);
+      if (!url) throw mcpAppRpcError(-32602, "Invalid URL");
+      if (!this.userActive()) throw mcpAppRpcError(-32000, "A link opens only after a click in the view");
+      this.openLink(url);
+      return {};
+    }
+    if (method === "ui/request-display-mode") return { mode: "inline" };
+    // Text and context updates from a view would reach the model unseen.
+    if (method === "ui/message" || method === "ui/update-model-context") {
+      throw mcpAppRpcError(-32000, "vibed does not accept this from MCP Apps");
+    }
+    throw mcpAppRpcError(-32601, `Method not found: ${method}`);
+  }
+
+  initialize(params) {
+    const requested = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+    return {
+      protocolVersion: MCP_APP_PROTOCOLS.has(requested) ? requested : MCP_APP_PROTOCOL,
+      hostInfo: { name: "vibed", version: this.host.version },
+      hostCapabilities: {
+        openLinks: {},
+        serverTools: {},
+        serverResources: {},
+        logging: {},
+        sandbox: { csp: { ...this.csp }, permissions: {} },
+      },
+      hostContext: this.host.context(),
+    };
+  }
+}
+
+function isRenderablePart(item) {
+  return Boolean(item) && (item.type === "text" || item.type === "reasoning" || item.type === "tool");
+}
+
+// Whether `root` shows a view that is loading or live — one worth keeping
+// across a re-render of its message.
+function hasLiveMcpApps(root) {
+  return Boolean(root?.querySelector?.(".oc-mcp-app.is-live, .oc-mcp-app.is-loading"));
+}
+
+// Key of a rendered content item in a message record's `parts`.
+function contentPartKey(item, index) {
+  if (item.type === "text") return `text:${index}`;
+  if (item.type === "reasoning") return `reasoning:${index}`;
+  return `tool:${item.id || `idx:${index}`}`;
+}
+
+// Whether an already-rendered part stays as is when its message is patched
+// in place (spec/019 §E): a tool part hosting views survives on the same
+// app payload (server, resource, input, result) — the live call and the
+// stored one describe the same views — and any part survives when its item
+// did not change.
+function mcpAppPartKept(part, item) {
+  if (!part || !item) return false;
+  if (part.kind === "tool" && Array.isArray(part.apps) && part.apps.length) {
+    const state = isPlainObject(item.state) ? item.state : {};
+    return deepEqual(part.apps, mcpAppsFromTool(part.name, state.metadata, state.input));
+  }
+  return Boolean(part.renderedFrom) && deepEqual(part.renderedFrom, item);
+}
+
+// http(s) links go through window.open, which Obsidian routes to the
+// system browser; anything else (mailto:) through Electron's shell.
+function openExternalUrl(url) {
+  if (/^https?:/i.test(url)) {
+    if (typeof window !== "undefined" && window.open) window.open(url, "_blank");
+    return;
+  }
+  try {
+    require("electron").shell.openExternal(url);
+  } catch {
+    if (typeof window !== "undefined" && window.open) window.open(url, "_blank");
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Session chat view. Streams the conversation in real time from the shared
 // /api/event connection; prompt + interrupt included.
 // ---------------------------------------------------------------------------
@@ -6501,6 +6944,10 @@ class SessionChatView extends ItemView {
     // false = server without inbox API → legacy rendering).
     this.inbox = new Map();
     this.inboxSupported = null;
+    // MCP Apps (spec/019): live view frames by their box element, and the
+    // observer that loads a view once it scrolls near.
+    this.mcpAppFrames = new Map();
+    this.mcpAppObserver = null;
   }
 
   getViewType() {
@@ -6668,6 +7115,11 @@ class SessionChatView extends ItemView {
       this.filePollTimer = null;
     }
     if (this.reconcileTimer) window.clearTimeout(this.reconcileTimer);
+    this.teardownMcpApps(this.contentEl, "view closed");
+    if (this.mcpAppObserver) {
+      this.mcpAppObserver.disconnect();
+      this.mcpAppObserver = null;
+    }
   }
 
   buildSkeleton() {
@@ -6771,6 +7223,8 @@ class SessionChatView extends ItemView {
         }
       }),
     );
+    // A theme or snippet change recolors every live MCP App view (spec/019).
+    this.registerEvent(this.app.workspace.on("css-change", () => this.onMcpAppThemeChange()));
 
     // The chat trick: column-reverse keeps content attached to the bottom.
     // Newest message = FIRST DOM child (visual bottom); scrollTop 0 is the
@@ -8345,6 +8799,7 @@ class SessionChatView extends ItemView {
   }
 
   resetMessages() {
+    this.teardownMcpApps(this.chatEl, "history reloaded");
     this.chatEl.findAll(".oc-msg").forEach((el) => el.remove());
     this.messages.clear();
     this.order = [];
@@ -8431,6 +8886,7 @@ class SessionChatView extends ItemView {
   removeMessage(id) {
     const record = this.messages.get(id);
     if (!record) return;
+    this.teardownMcpApps(record.el, "message removed");
     record.el.remove();
     this.messages.delete(id);
     const index = this.order.indexOf(id);
@@ -8531,6 +8987,10 @@ class SessionChatView extends ItemView {
 
   renderMessageBody(record) {
     const { el, msg } = record;
+    // A message showing a live MCP App is updated in place: its frame must
+    // not leave the document, or the view reloads (spec/019 §E).
+    if (msg.type === "assistant" && this.patchAssistantBody(record)) return;
+    this.teardownMcpApps(el, "message re-rendered");
     el.empty();
     el.className = `oc-msg oc-msg-${msg.type || "system"}`;
     if (msg.type === "user") {
@@ -8544,23 +9004,13 @@ class SessionChatView extends ItemView {
       return;
     }
     if (msg.type === "assistant") {
-      const meta = el.createDiv({ cls: "oc-msg-meta" });
-      const metaParts = [msg.agent || "assistant"];
-      if (msg.model) metaParts.push(modelLabel(msg.model));
-      const timeLabel = formatTime(msg.time?.created || msg.time?.streamed);
-      if (timeLabel) metaParts.push(timeLabel);
-      meta.setText(metaParts.join(" · "));
-      if (msg.error) {
-        el.createDiv({
-          cls: "oc-msg-error",
-          text: `Error: ${msg.error.message || msg.error.type || "unknown"}`,
-        });
-      }
+      this.renderAssistantHeader(el, msg, null);
       const body = el.createDiv({ cls: "oc-msg-body" });
       const content = Array.isArray(msg.content) ? msg.content : [];
       record.parts.clear();
       content.forEach((item, index) => {
-        this.renderContentItem(body, record, item, index);
+        const rendered = this.renderContentItem(body, item, index);
+        if (rendered) record.parts.set(rendered.key, rendered.part);
       });
       if (!content.length) {
         record.emptyEl = body.createDiv({ cls: "oc-msg-pending", text: "…" });
@@ -8637,22 +9087,110 @@ class SessionChatView extends ItemView {
     }
   }
 
-  renderContentItem(container, record, item, index) {
-    if (!item) return;
+  // The meta line and the error note above an assistant message's body.
+  // With `before`, both are inserted ahead of that element — the in-place
+  // patch keeps the body where it is.
+  renderAssistantHeader(el, msg, before) {
+    const place = (node) => (before ? el.insertBefore(node, before) : node);
+    const meta = place(el.createDiv({ cls: "oc-msg-meta" }));
+    const metaParts = [msg.agent || "assistant"];
+    if (msg.model) metaParts.push(modelLabel(msg.model));
+    const timeLabel = formatTime(msg.time?.created || msg.time?.streamed);
+    if (timeLabel) metaParts.push(timeLabel);
+    meta.setText(metaParts.join(" · "));
+    if (msg.error) {
+      place(
+        el.createDiv({
+          cls: "oc-msg-error",
+          text: `Error: ${msg.error.message || msg.error.type || "unknown"}`,
+        }),
+      );
+    }
+  }
+
+  // An assistant message that shows a live MCP App is patched in place
+  // rather than rebuilt (spec/019 §E): an iframe that leaves the document
+  // reloads, and the rebuild after each turn would reset the very view the
+  // user may be working in. The parts already on screen are matched by
+  // position with the items that render; each stays when it is unchanged
+  // or hosts the same views as before (`mcpAppPartKept`), and is replaced
+  // in place otherwise. Returns false when there is nothing to preserve —
+  // the caller then renders from scratch.
+  patchAssistantBody(record) {
+    const { el, msg } = record;
+    const body = el.querySelector(":scope > .oc-msg-body");
+    if (!body || !hasLiveMcpApps(body)) return false;
+    for (const child of [...el.children]) {
+      if (child !== body) child.remove();
+    }
+    el.className = `oc-msg oc-msg-${msg.type || "system"}`;
+    this.renderAssistantHeader(el, msg, body);
+    const content = Array.isArray(msg.content) ? msg.content : [];
+    const rendered = [];
+    content.forEach((item, index) => {
+      if (isRenderablePart(item)) rendered.push({ item, index });
+    });
+    const existing = [...body.children];
+    const byElement = new Map();
+    for (const part of record.parts.values()) byElement.set(part.details || part.el, part);
+    const parts = new Map();
+    rendered.forEach(({ item, index }, position) => {
+      const key = contentPartKey(item, index);
+      const child = existing[position];
+      const part = child ? byElement.get(child) : undefined;
+      if (part && mcpAppPartKept(part, item)) {
+        // Keep the element (and any view frame in it) exactly where it is;
+        // in-flight events may still look the part up by its old key.
+        for (const [oldKey, oldPart] of record.parts) {
+          if (oldPart === part) parts.set(oldKey, oldPart);
+        }
+        parts.set(key, part);
+        return;
+      }
+      // Rendered off-tree, then placed where the old part was (or at the
+      // end): the kept neighbours never move.
+      const holder = document.createElement("div");
+      const fresh = this.renderContentItem(holder, item, index);
+      const node = holder.firstElementChild || holder;
+      if (child) {
+        this.teardownMcpApps(child, "call replaced");
+        child.replaceWith(node);
+      } else {
+        body.appendChild(node);
+      }
+      holder.remove();
+      if (fresh) parts.set(key, fresh.part);
+    });
+    for (const stale of existing.slice(rendered.length)) {
+      this.teardownMcpApps(stale, "call removed");
+      stale.remove();
+    }
+    record.parts = parts;
+    record.emptyEl = rendered.length ? null : body.createDiv({ cls: "oc-msg-pending", text: "…" });
+    return true;
+  }
+
+  // Renders one content item of an assistant message and returns its entry
+  // `{key, part}` — the caller registers it in the record — or null for
+  // item types the chat does not draw (step markers, snapshots, …).
+  renderContentItem(container, item, index) {
+    if (!item) return null;
     if (item.type === "text") {
       const el = container.createDiv({ cls: "oc-text" });
-      record.parts.set(`text:${index}`, { el, kind: "text", markdown: true });
       this.renderTextPart(el, item.text, true);
-    } else if (item.type === "reasoning") {
+      return { key: contentPartKey(item, index), part: { el, kind: "text", markdown: true, renderedFrom: item } };
+    }
+    if (item.type === "reasoning") {
       const details = container.createEl("details", { cls: "oc-reasoning" });
       details.createEl("summary", { text: "Thinking" });
       const body = details.createDiv({ cls: "oc-reasoning-body" });
-      record.parts.set(`reasoning:${index}`, { el: body, details, kind: "reasoning" });
       this.renderTextPart(body, item.text, false);
-    } else if (item.type === "tool") {
-      const part = this.renderToolPart(container, item);
-      record.parts.set(`tool:${item.id || `idx:${index}`}`, part);
+      return { key: contentPartKey(item, index), part: { el: body, details, kind: "reasoning", renderedFrom: item } };
     }
+    if (item.type === "tool") {
+      return { key: contentPartKey(item, index), part: this.renderToolPart(container, item) };
+    }
+    return null;
   }
 
   renderTextPart(el, text, markdown) {
@@ -8675,6 +9213,10 @@ class SessionChatView extends ItemView {
     const inputDetails = wrap.createEl("details", { cls: "oc-tool-io" });
     inputDetails.createEl("summary", { text: "Input" });
     const inputEl = inputDetails.createEl("pre", { cls: "oc-tool-input" });
+    // Views an MCP server attached to the call draw here, under the head
+    // and above the raw input/output (spec/019).
+    const appWrap = wrap.createDiv({ cls: "oc-tool-apps" });
+    wrap.insertBefore(appWrap, inputDetails);
     const outputWrap = wrap.createDiv({ cls: "oc-tool-output-wrap" });
     const state = item.state || {};
     const setStatus = (text, cls) => {
@@ -8697,7 +9239,31 @@ class SessionChatView extends ItemView {
     if (state.error) {
       outputWrap.createDiv({ cls: "oc-msg-error", text: `Error: ${state.error.message || state.error.type || "tool failed"}` });
     }
-    return { el: wrap, kind: "tool", nameEl, statusEl, inputEl, outputWrap, setInput, setStatus };
+    // `input` and `apps` feed a view (the tool-input notification and the
+    // in-place patch's same-views check); live events fill them in later.
+    const part = {
+      el: wrap,
+      kind: "tool",
+      nameEl,
+      statusEl,
+      inputEl,
+      outputWrap,
+      appWrap,
+      setInput,
+      setStatus,
+      name: item.name || "tool",
+      input: isPlainObject(state.input) ? state.input : {},
+      renderedFrom: item,
+      apps: [],
+    };
+    this.renderToolApps(part, mcpAppsFromTool(part.name, state.metadata, part.input));
+    return part;
+  }
+
+  // The views a tool call carries, each in its own box under the call.
+  renderToolApps(part, apps) {
+    part.apps = apps;
+    for (const app of apps) this.mountMcpApp(part.appWrap, app);
   }
 
   renderToolOutput(wrap, content, options = {}) {
@@ -8755,6 +9321,200 @@ class SessionChatView extends ItemView {
         // drop the frame, the chip remains as the fallback.
         img.addEventListener("error", () => img.remove());
       }
+    }
+  }
+
+  // ----- MCP Apps (spec/019) -------------------------------------------------
+  //
+  // A tool call whose MCP server attached a view shows it under the call: a
+  // box that loads the view's ui:// document once it scrolls near, in a
+  // sandboxed frame (opaque origin, the declared CSP) that talks to an
+  // McpAppBridge over postMessage.
+
+  mcpAppTheme() {
+    return document.body.hasClass("theme-dark") ? "dark" : "light";
+  }
+
+  // The host context a view initializes with, and receives again whenever
+  // the vault theme changes.
+  mcpAppHostContext() {
+    const locale = (typeof navigator !== "undefined" && navigator.language) || "en";
+    let timeZone = "";
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      // no time zone to offer
+    }
+    const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    return {
+      theme: this.mcpAppTheme(),
+      locale,
+      ...(timeZone ? { timeZone } : {}),
+      displayMode: "inline",
+      availableDisplayModes: ["inline"],
+      containerDimensions: { maxHeight: MCP_APP_MAX_HEIGHT },
+      platform: "desktop",
+      deviceCapabilities: { touch: Boolean(coarse), hover: !coarse },
+      userAgent: `vibed/${this.plugin?.manifest?.version || ""}`,
+      styles: { variables: mcpAppStyleVariables(this.contentEl) },
+    };
+  }
+
+  mcpAppDirectory() {
+    return this.session?.location?.directory || "";
+  }
+
+  // One observer for the view: a view box loads when it comes near the
+  // chat's viewport, so a long transcript does not open every view at once.
+  mcpAppLazyObserver() {
+    // onOpen rebuilds the scroller: an observer rooted at the old one would
+    // never see the new boxes.
+    if (this.mcpAppObserver && this.mcpAppObserver.root !== this.chatEl) {
+      this.mcpAppObserver.disconnect();
+      this.mcpAppObserver = null;
+    }
+    if (!this.mcpAppObserver && typeof IntersectionObserver === "function") {
+      this.mcpAppObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            this.mcpAppObserver.unobserve(entry.target);
+            const frame = this.mcpAppFrames.get(entry.target);
+            if (frame) this.loadMcpApp(frame);
+          }
+        },
+        { root: this.chatEl, rootMargin: "400px 0px" },
+      );
+    }
+    return this.mcpAppObserver;
+  }
+
+  mountMcpApp(container, app) {
+    const el = container.createDiv({
+      cls: "oc-mcp-app is-lazy",
+      attr: { "data-server": app.server, title: `MCP App — ${app.server}` },
+    });
+    const frame = { el, app, state: "lazy", iframe: null, bridge: null, listener: null };
+    this.mcpAppFrames.set(el, frame);
+    const observer = this.mcpAppLazyObserver();
+    if (observer) observer.observe(el);
+    else this.loadMcpApp(frame);
+  }
+
+  async loadMcpApp(frame) {
+    if (frame.state === "loading" || frame.state === "live") return;
+    frame.state = "loading";
+    this.drawMcpAppStatus(frame, "loading", `Loading ${frame.app.server}…`, false);
+    try {
+      const client = this.driver?.client;
+      if (typeof client?.mcpAppResource !== "function") throw new Error("This connector cannot show MCP Apps");
+      const response = await client.mcpAppResource(frame.app.server, frame.app.resourceUri, this.sessionId, this.mcpAppDirectory());
+      if (!this.mcpAppFrames.has(frame.el)) return; // torn down meanwhile
+      const doc = mcpAppDocument(response?.contents, frame.app.resourceUri);
+      if (!doc) throw new Error(`MCP server "${frame.app.server}" sent no HTML for this view`);
+      this.attachMcpApp(frame, doc);
+    } catch (error) {
+      if (!this.mcpAppFrames.has(frame.el)) return;
+      this.drawMcpAppStatus(frame, "error", mcpAppErrorText(error), true);
+    }
+  }
+
+  // The box's looks while no view is in it: a spinner while the view loads,
+  // the reason — with a Retry button — when it failed.
+  drawMcpAppStatus(frame, kind, text, retry) {
+    frame.state = kind;
+    frame.el.empty();
+    frame.el.className = `oc-mcp-app is-${kind}`;
+    const status = frame.el.createDiv({ cls: `oc-mcp-app-status${kind === "error" ? " is-error" : ""}` });
+    if (kind === "loading") status.createSpan({ cls: "oc-mcp-app-spinner" });
+    status.createSpan({ cls: "oc-mcp-app-status-text", text });
+    if (retry) {
+      status
+        .createEl("button", { cls: "oc-mcp-app-retry", text: "Retry", attr: { type: "button" } })
+        .addEventListener("click", () => this.loadMcpApp(frame));
+    }
+  }
+
+  attachMcpApp(frame, doc) {
+    frame.el.empty();
+    frame.el.className = `oc-mcp-app is-live${doc.border ? "" : " has-no-border"}`;
+    frame.el.style.height = `${MCP_APP_INITIAL_HEIGHT}px`;
+    const iframe = frame.el.createEl("iframe", {
+      cls: "oc-mcp-app-frame",
+      attr: {
+        sandbox: "allow-scripts allow-forms",
+        referrerpolicy: "no-referrer",
+        title: `MCP App — ${frame.app.server}`,
+      },
+    });
+    // The view's `prefers-color-scheme` follows the embedding element.
+    iframe.style.colorScheme = this.mcpAppTheme();
+    iframe.srcdoc = mcpAppSourceDoc(doc);
+    const directory = this.mcpAppDirectory();
+    const client = this.driver.client;
+    const bridge = new McpAppBridge({
+      csp: doc.csp,
+      toolInput: frame.app.input,
+      toolResult: frame.app.result,
+      host: { version: this.plugin?.manifest?.version || "", context: () => this.mcpAppHostContext() },
+      call: (name, args) => client.mcpAppCall(frame.app.server, name, args, this.sessionId, directory),
+      read: async (uri) => {
+        const response = await client.mcpAppResource(frame.app.server, uri, this.sessionId, directory);
+        return response?.contents || [];
+      },
+      openLink: (url) => openExternalUrl(url),
+      // A view may not open a link on its own — only right after the user
+      // interacted with it.
+      userActive: () =>
+        typeof navigator === "undefined" || !navigator.userActivation || navigator.userActivation.isActive,
+      resize: (height) => {
+        frame.el.style.height = `${height}px`;
+        this.updateJumpButton();
+      },
+      post: (message) => {
+        const target = frame.iframe?.contentWindow;
+        if (target) target.postMessage(message, "*");
+      },
+    });
+    const listener = (event) => {
+      if (event.source !== iframe.contentWindow) return;
+      // A box that left the view without its teardown (some other DOM
+      // path cleared it) ends here, on the view's next message.
+      if (!this.contentEl.contains(frame.el)) {
+        this.teardownMcpApp(frame, "gone");
+        return;
+      }
+      bridge.receive(event.data).catch((error) => console.error("OpenCode Sessions MCP App bridge failed:", error));
+    };
+    frame.iframe = iframe;
+    frame.bridge = bridge;
+    frame.listener = listener;
+    frame.state = "live";
+    window.addEventListener("message", listener);
+  }
+
+  teardownMcpApp(frame, reason) {
+    if (!this.mcpAppFrames.delete(frame.el)) return;
+    if (frame.bridge) frame.bridge.teardown(reason);
+    if (frame.listener) window.removeEventListener("message", frame.listener);
+    if (this.mcpAppObserver) this.mcpAppObserver.unobserve(frame.el);
+    frame.listener = null;
+    frame.bridge = null;
+    frame.state = "gone";
+  }
+
+  // Ends every view under `root` before the DOM holding it goes away.
+  teardownMcpApps(root, reason) {
+    for (const frame of [...this.mcpAppFrames.values()]) {
+      if (root && root.contains(frame.el)) this.teardownMcpApp(frame, reason);
+    }
+  }
+
+  onMcpAppThemeChange() {
+    for (const frame of this.mcpAppFrames.values()) {
+      if (frame.state !== "live" || !frame.iframe) continue;
+      frame.iframe.style.colorScheme = this.mcpAppTheme();
+      frame.bridge.themeChanged();
     }
   }
 
@@ -9152,11 +9912,21 @@ class SessionChatView extends ItemView {
       case "session.tool.input.ended":
         this.updateToolPart(data.assistantMessageID, data.id, (part) => {
           part.setInput(data.text);
+          // A view draws the call's input: keep the parsed arguments for it.
+          try {
+            const parsed = JSON.parse(data.text);
+            if (isPlainObject(parsed)) part.input = parsed;
+          } catch {
+            // not JSON — the raw text stays what the Input section shows
+          }
         });
         break;
       case "session.tool.called":
         this.updateToolPart(data.assistantMessageID, data.id, (part) => {
-          if (data.input !== undefined) part.setInput(data.input);
+          if (data.input !== undefined) {
+            part.setInput(data.input);
+            if (isPlainObject(data.input)) part.input = data.input;
+          }
           part.setStatus("running…", "is-running");
         });
         break;
@@ -9962,6 +10732,9 @@ class SessionChatView extends ItemView {
         // Live completion at the streaming tail — expand so the fresh
         // output (e.g. a generated image) is visible immediately.
         if (Array.isArray(data.content)) this.renderToolOutput(part.outputWrap, data.content, { autoExpand: true });
+        // Views the call's MCP server attached draw under it right away
+        // (spec/019); the after-turn reconcile keeps them (§E).
+        this.renderToolApps(part, mcpAppsFromTool(part.name, data.metadata, part.input));
       }
     });
   }

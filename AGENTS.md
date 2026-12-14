@@ -31,7 +31,7 @@ transcripts for OpenCode v1 / Claude Code / Codex / Cursor.
 | connectors | per-kind drivers (OpenCode v2/v1, Claude, Codex, Cursor) + `ConnectorRegistry` |
 | session notes | `SessionNotes` — vault files attached by `session:` frontmatter, Obsidian-semantics tags |
 | dashboard | `SessionsDashboard` (shared by view + embedded blocks), `SessionsDashboardChild` |
-| chat view | `SessionChatView`, `NewSessionView`, find-in-chat, approvals/questions, jump-to-latest, slash commands, `SessionEnvironmentModal` |
+| chat view | `SessionChatView`, `NewSessionView`, find-in-chat, approvals/questions, jump-to-latest, slash commands, `SessionEnvironmentModal`, MCP Apps (sandboxed view frames + `McpAppBridge`, spec/019) |
 | settings tab | connector cards |
 | authoring UI | `VibedBlockSuggest` (EditorSuggest), `VibedInsertModal`, `AgentReferenceFolderModal` |
 | plugin | command/view/protocol registration, listing/routing, `globalThis.vibed` API (version 4) |
