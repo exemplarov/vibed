@@ -1,6 +1,6 @@
 # spec/019 — MCP Apps in the chat view
 
-Status: implemented (unreleased)
+Status: implemented (v0.24.0)
 
 Context: OpenCode v2.5.0/v2.5.1 added the MCP Apps extension
 (`io.modelcontextprotocol/ui`, stable spec 2026-01-26) behind the

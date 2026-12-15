@@ -1481,6 +1481,20 @@ const check = async (name, fn) => {
     driver.dispose();
   });
 
+  check("README version badge matches manifest.json (release checklist)", () => {
+    const root = path.join(__dirname, "..");
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+    const badge = /version-(\d+\.\d+\.\d+)-blue/.exec(fs.readFileSync(path.join(root, "README.md"), "utf8"));
+    if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) throw new Error(`manifest version: ${manifest.version}`);
+    if (!badge || badge[1] !== manifest.version) {
+      throw new Error(`README badge ${badge && badge[1]} ≠ manifest ${manifest.version} — bump both together`);
+    }
+    // The release workflow refuses a tag that differs from the manifest.
+    for (const file of ["main.js", "manifest.json", "styles.css"]) {
+      if (!fs.existsSync(path.join(root, file))) throw new Error(`release asset missing: ${file}`);
+    }
+  });
+
   fs.unlinkSync(tmp);
   if (failures) {
     console.log(`\n${failures} check(s) failed`);

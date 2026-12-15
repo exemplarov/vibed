@@ -1,6 +1,6 @@
 # spec/018 — `opencode:` config generator and replace-style sync
 
-Status: implemented (unreleased)
+Status: implemented (v0.24.0)
 
 Context: spec/007 introduced per-key "root state" config (`mcp`, `commands`,
 `agents`, …) behind a subset-diff consent gate. spec/017's compatibility

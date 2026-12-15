@@ -1,6 +1,6 @@
 # spec/017 — MCP parity with OpenCode v2.4.x
 
-Status: implemented (unreleased)
+Status: implemented (v0.24.0)
 
 Context: `reports/2026-12-07_vibed_mcp-inventory.md` (audit of the plugin's
 MCP surface against the live v2.4.5 server). This spec is direction **A**
