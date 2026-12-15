@@ -436,9 +436,36 @@
   color: var(--text-accent);
 }
 
-.opencode-sessions-table .opencode-sessions-note-button {
+/* In the table's title cell there is no flex row to push against: both
+ * icon buttons sit inline after the title. */
+.opencode-sessions-table .opencode-sessions-note-button,
+.opencode-sessions-table .opencode-sessions-dialogue-button {
   margin-left: 0.35rem;
   vertical-align: middle;
+}
+
+/* Icon button (cards + tables): opens the session in the dialogue (spec/
+ * 020) — the full chat in a modal over the dashboard. Quiet like the note
+ * button, but sized to the card's smallest text line: Obsidian's base
+ * button is input-height, so height is released and the icon uses the xs
+ * size. The row stays exactly as tall as its text. */
+.opencode-sessions-dialogue-button {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 0;
+  height: auto;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  --icon-size: var(--icon-xs);
+  --icon-stroke: var(--icon-xs-stroke-width);
+}
+
+.opencode-sessions-dialogue-button:hover {
+  color: var(--text-accent);
 }
 
 .opencode-sessions-card-title {
@@ -450,9 +477,21 @@
   color: var(--text-muted);
 }
 
+/* A wrapping flex row (spec/020) so the open-in-dialogue button can pin to
+ * the right edge of the last line (`margin-left: auto`); items center
+ * within their line, so the row keeps its text line height. The column gap
+ * takes over the " · " separators' spacing. */
 .opencode-sessions-card-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.35rem;
   font-size: var(--font-smallest);
   color: var(--text-faint);
+}
+
+.opencode-sessions-card-sub .opencode-sessions-tag-chip {
+  margin-left: 0;
 }
 
 .opencode-sessions-mono {
@@ -2481,4 +2520,49 @@
   .oc-sync-diff {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Session dialogue (spec/020): the full chat inside a wide modal.
+ * ------------------------------------------------------------------------ */
+
+/* Obsidian's .modal is a flex column (max 85vh); the dialogue fixes its
+ * height so the transcript scrolls inside the chat, never the modal. The
+ * modal title bar carries the session title; the picker phase sizes to its
+ * cards. */
+.vibed-chat-modal {
+  width: min(60rem, 80vw);
+  height: min(46rem, 85vh);
+}
+
+.vibed-chat-modal.vibed-chat-picker {
+  height: auto;
+}
+
+.vibed-chat-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  /* Flex items refuse to shrink below their content unless told to — without
+   * this the transcript would push the modal into scrolling as a whole. */
+  min-height: 0;
+}
+
+.vibed-chat-modal.vibed-chat-picker .modal-content {
+  display: block;
+  overflow-y: auto;
+}
+
+/* The pane's container: fills the content column (the modal's own padding
+ * is the inset — the tab view's padding would double it), and releases the
+ * view's height: 100% in favour of flexing. */
+.vibed-chat-modal .vibed-chat-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+}
+
+/* The session title lives in the modal's title bar. */
+.vibed-chat-modal .oc-title {
+  display: none;
 }

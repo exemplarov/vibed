@@ -15,13 +15,16 @@ const obsidianLine = src.split("\n").find((l) => l.includes('require("obsidian")
 if (!obsidianLine) throw new Error("obsidian require not found in main.js");
 src = src.replace(
   obsidianLine,
-  `const { Plugin = class {}, ItemView = class {}, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); } open() {} }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
+  `const { Plugin = class {}, ItemView = class {}, Component = class { registerEvent() {} registerDomEvent() {} register() {} load() {} unload() {} }, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); this.opened = false; this.closed = false; this.contentEl = globalThis.__smokeEl("div"); this.modalEl = globalThis.__smokeEl("div"); this.titleEl = globalThis.__smokeEl("div"); } open(){ this.opened = true; return this; } close(){ if (this.closed) return; this.closed = true; return this.onClose ? this.onClose() : undefined; } setTitle(t){ this.titleEl.setText(t); return this; } }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver };`;
+src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
 const {
+  OpenCodeSessionsPlugin,
+  SessionChatPane,
+  SessionChatModal,
   SessionsDashboard,
   SessionNotes,
   parseBlockConfig,
@@ -77,6 +80,7 @@ const {
   MCP_APP_INITIAL_HEIGHT,
   MCP_APP_MAX_HEIGHT,
   OpenCode2Driver,
+  composerStashKey,
 } = require(tmp);
 
 function makeEl(tag, opts = {}) {
@@ -89,8 +93,29 @@ function makeEl(tag, opts = {}) {
     disabled: false,
     listeners: {},
     classes: new Set(),
+    dataset: {},
+    // <select> bookkeeping for the chat pane's model/agent selectors (an
+    // option inside an optgroup counts, as in a real DOM).
+    get options() {
+      return collect(el, (e) => e.tagName === "option");
+    },
+    classList: {
+      add: (...names) => names.forEach((c) => el.classes.add(c)),
+      remove: (...names) => names.forEach((c) => el.classes.delete(c)),
+      contains: (c) => el.classes.has(c),
+      toggle(c, force) {
+        if (force === undefined) force = !el.classes.has(c);
+        if (force) el.classes.add(c);
+        else el.classes.delete(c);
+        return force;
+      },
+    },
     addEventListener(type, fn) {
       (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+    setAttribute() {},
+    focus() {
+      this.focused = true;
     },
     appendChild(child) {
       this.children.push(child);
@@ -130,8 +155,13 @@ function makeEl(tag, opts = {}) {
   };
   if (opts.text) el._text = String(opts.text);
   if (opts.attr) el.attr = opts.attr;
+  if (opts.value !== undefined) el.value = String(opts.value);
+  if (opts.cls) String(opts.cls).split(/\s+/).filter(Boolean).forEach((c) => el.classes.add(c));
   return el;
 }
+// The obsidian stub's Modal builds its elements with this (the stub lives
+// inside the evaluated module, outside this file's scope).
+globalThis.__smokeEl = makeEl;
 
 const rows = [
   { id: "ses_1", titleLabel: "Fix parser", stateLabel: "Idle", state: "idle", directoryLabel: "proj", directory: "/x/proj", modelLabel: "Sonnet 4.5", model: "anthropic/sonnet-4-5", agent: "build", tokensLabel: "1k", updatedLabel: "now" },
@@ -164,6 +194,7 @@ const plugin = {
   }),
   subscribe: () => () => {},
   openSession: () => {},
+  openSessionDialogue: () => {},
   newSession: () => {},
   openSettings: () => {},
   driverForOptions: () => driver,
@@ -183,6 +214,69 @@ function findStatus(el) {
   }
   return null;
 }
+
+// Every element under `el` (inclusive) satisfying `predicate`.
+function collect(el, predicate, found = []) {
+  if (predicate(el)) found.push(el);
+  for (const c of el.children) collect(c, predicate, found);
+  return found;
+}
+
+// A plugin stand-in for the chat pane/dialogue checks (spec/020): registry,
+// subscriptions, the real stash methods, and a recording continueInTab.
+function makeChatPlugin() {
+  const chatConnector = { id: "c1", name: "opencode", kind: "opencode2", enabled: true };
+  const client = {
+    models: async () => ({
+      data: [
+        { id: "m1", providerID: "prov", name: "M1" },
+        { id: "m2", providerID: "prov", name: "M2", type: "image" }, // not chat → skipped
+      ],
+    }),
+    agents: async () => ({ data: [{ id: "build", name: "Build" }, { id: "plan", name: "Plan" }, { id: "ghost", hidden: true }] }),
+    commands: async () => ({ data: [] }),
+  };
+  const chatDriver = {
+    connector: chatConnector,
+    client,
+    capabilities: () => ({ chat: true, messages: true, models: true, agents: true, commands: true, drafts: true }),
+    streamConnected: () => true,
+  };
+  const chat = {
+    app: { vault: { on: () => ({}) }, metadataCache: { on: () => ({}) }, workspace: { on: () => ({}) } },
+    vaultRoot: "/vault",
+    registry: {
+      get: (id) => (id === "c1" ? { connector: chatConnector, driver: chatDriver } : null),
+      byName: () => ({ connector: chatConnector, driver: chatDriver }),
+      defaultConnector: () => ({ connector: chatConnector, driver: chatDriver }),
+    },
+    composerStash: new Map(),
+    stashComposerText: OpenCodeSessionsPlugin.prototype.stashComposerText,
+    takeComposerStash: OpenCodeSessionsPlugin.prototype.takeComposerStash,
+    subscribe: () => () => {},
+    subscribeSession: () => () => {},
+    resolveDefaultModel: async () => null,
+    dialogueModals: new Set(),
+    continued: [],
+    continueInTab(handoff) {
+      chat.continued.push(handoff);
+      return Promise.resolve(null);
+    },
+    resolveSessionRef: (ref) =>
+      ref && typeof ref === "object"
+        ? { connectorId: ref.connectorId || null, sessionId: ref.sessionId || null }
+        : { connectorId: null, sessionId: String(ref || "") || null },
+  };
+  return chat;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+// The stub Modal.open() only marks the modal open (older checks rely on
+// modals staying inert); the dialogue checks drive onOpen() themselves.
+const openModal = async (modal) => {
+  modal.open();
+  await modal.onOpen();
+};
 
 let failures = 0;
 // Async fns must be awaited here: a rejected async check would otherwise
@@ -212,6 +306,212 @@ const check = async (name, fn) => {
     const dash = new SessionsDashboard(plugin, makeEl("div"), { sessions: ["ses_1"] });
     const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("load never settled")), 3000));
     await Promise.race([dash.mount(), timeout]);
+  });
+
+  await check("every session card carries the open-in-dialogue button (spec/020)", async () => {
+    const container = makeEl("div");
+    const dash = new SessionsDashboard(plugin, container, {});
+    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("load never settled")), 3000));
+    await Promise.race([dash.mount(), timeout]);
+    // One per top-level card (3 — the parent absorbs its two children; the
+    // nested subsession strips carry none).
+    const buttons = collect(container, (el) => el.tagName === "button" && el.attr?.["aria-label"] === "Open in dialogue");
+    if (buttons.length !== 3) throw new Error(`expected 3 dialogue buttons, found ${buttons.length}`);
+    // Missing rows (widget pinned to a vanished session) get none.
+    const gone = {
+      ...plugin,
+      registry: {
+        byName: () => ({ connector, driver: { ...driver, loadSessionRowsByIds: async () => ({ rows: [], missing: ["ses_gone"] }) } }),
+        defaultConnector: () => ({ connector, driver: { ...driver, loadSessionRowsByIds: async () => ({ rows: [], missing: ["ses_gone"] }) } }),
+      },
+    };
+    const missingContainer = makeEl("div");
+    const missingDash = new SessionsDashboard(gone, missingContainer, { sessions: ["ses_gone"] });
+    await Promise.race([missingDash.mount(), timeout]);
+    const ghostButtons = collect(missingContainer, (el) => el.tagName === "button" && el.attr?.["aria-label"] === "Open in dialogue");
+    if (ghostButtons.length !== 0) throw new Error(`missing rows must not offer a dialogue, found ${ghostButtons.length}`);
+  });
+
+  await check("composerStashKey separates sessions and drafts (spec/020)", () => {
+    if (composerStashKey("c1", "ses_1", null) !== "session:c1:ses_1") throw new Error("session key wrong");
+    if (composerStashKey("c1", null, "/p") !== "draft:c1:/p") throw new Error("draft key wrong");
+    if (composerStashKey(null, null, null) !== null) throw new Error("no session, no draft → null");
+    // Same directory under two connectors, or the same id, never collide.
+    if (composerStashKey("c1", null, "/p") === composerStashKey("c2", null, "/p")) throw new Error("connectors must be part of the key");
+    // A bound session wins over its (former) draft directory.
+    if (composerStashKey("c1", "ses_1", "/p") !== "session:c1:ses_1") throw new Error("session must outrank draft");
+  });
+
+  await check("session dialogue: a draft mounts with the handoff chrome and carries its composer to a tab (spec/020)", async () => {
+    const chat = makeChatPlugin();
+    const modal = new SessionChatModal(chat.app, chat, { pane: { draftDirectory: "/p", connectorId: "c1" } });
+    await openModal(modal);
+    await settle();
+    const pane = modal.pane;
+    if (!pane?.mounted || !pane.isDraft()) throw new Error("draft pane did not mount");
+    if (!chat.dialogueModals.has(modal)) throw new Error("an open dialogue must be registered for the open-chat broadcasts");
+    if (modal.titleEl._text !== "New session") throw new Error(`modal title: ${modal.titleEl._text}`);
+    if (!pane.openTabButton) throw new Error("dialogue panes need the open-in-tab button");
+    if (pane.backButton.attr["aria-label"] !== "Back") throw new Error("the dialogue's back arrow must be labelled Back");
+    if (pane.inputEl.focused !== true) throw new Error("the dialogue must focus the composer");
+    // Selectors populated: Default + the one chat model (the image model is skipped); Default + visible agents.
+    if (pane.modelSelect.options.length !== 2) throw new Error(`model options: ${pane.modelSelect.options.length}`);
+    if (pane.agentSelect.options.length !== 3) throw new Error(`agent options: ${pane.agentSelect.options.length}`);
+    pane.inputEl.value = "hello from the dialogue";
+    pane.agentSelect.value = "plan";
+    pane.modelSelect.value = pane.modelSelect.options[1].value;
+    modal.openInTab();
+    if (!modal.closed) throw new Error("open in tab must close the dialogue");
+    if (chat.dialogueModals.has(modal)) throw new Error("a closed dialogue must unregister");
+    if (!pane.tornDown) throw new Error("the pane must be torn down before the tab opens");
+    if (chat.continued.length !== 1) throw new Error(`continueInTab calls: ${chat.continued.length}`);
+    const handoff = chat.continued[0];
+    if (handoff.sessionId !== null || handoff.draftDirectory !== "/p" || handoff.connectorId !== "c1") {
+      throw new Error(`handoff identity: ${JSON.stringify(handoff)}`);
+    }
+    if (handoff.prefill.text !== "hello from the dialogue" || handoff.prefill.agent !== "plan" || handoff.prefill.model?.id !== "m1") {
+      throw new Error(`handoff composer: ${JSON.stringify(handoff.prefill)}`);
+    }
+    if (chat.composerStash.size) throw new Error("a carried text must not also be stashed");
+  });
+
+  await check("session dialogue: the + flow picks a directory in place, then shows the draft (spec/020)", async () => {
+    const chat = makeChatPlugin();
+    const modal = new SessionChatModal(chat.app, chat, { picker: { directories: ["/a", "/b"], connectorId: "c1", snippetConfig: null } });
+    await openModal(modal);
+    if (modal.titleEl._text !== "New session") throw new Error(`picker title: ${modal.titleEl._text}`);
+    if (!modal.modalEl.classes.has("vibed-chat-picker")) throw new Error("picker phase class missing");
+    const cards = collect(modal.contentEl, (el) => el.classes.has("opencode-sessions-card"));
+    if (cards.length !== 2) throw new Error(`picker cards: ${cards.length}`);
+    if (collect(modal.contentEl, (el) => el.tagName === "h2").length) throw new Error("the dialogue picker must not repeat the heading");
+    cards[1].listeners.click[0](); // pick /b
+    await settle();
+    if (!modal.pane?.mounted || modal.pane.draftDirectory !== "/b" || modal.pane.connectorId !== "c1") {
+      throw new Error(`picked draft: ${JSON.stringify(modal.pane?.getState())}`);
+    }
+    if (modal.modalEl.classes.has("vibed-chat-picker")) throw new Error("the chat phase must drop the picker class");
+    if (collect(modal.contentEl, (el) => el.classes.has("opencode-sessions-card")).length) throw new Error("the picker cards must be replaced");
+  });
+
+  await check("session dialogue: closing with unsent text stashes it once; the next composer restores it (spec/020)", async () => {
+    const chat = makeChatPlugin();
+    const dialogue = new SessionChatModal(chat.app, chat, { pane: { draftDirectory: "/p", connectorId: "c1" } });
+    await openModal(dialogue);
+    await settle();
+    dialogue.pane.inputEl.value = "unsent draft";
+    dialogue.close();
+    if (chat.composerStash.get("draft:c1:/p") !== "unsent draft") throw new Error(`stash: ${JSON.stringify([...chat.composerStash])}`);
+    // A tab draft for the same directory restores and consumes it.
+    const tab = new SessionChatPane(makeEl("div"), chat, { draftDirectory: "/p", connectorId: "c1" });
+    tab.load();
+    await tab.mount();
+    await settle();
+    if (tab.inputEl.value !== "unsent draft") throw new Error(`restored: ${tab.inputEl.value}`);
+    if (chat.composerStash.size) throw new Error("the stash must be consumed on restore");
+    // A tab is not dialogue mode.
+    if (tab.openTabButton) throw new Error("tab panes must not show the open-in-tab button");
+    if (tab.backButton.attr["aria-label"] !== "Back to sessions") throw new Error("tab back arrow mislabelled");
+    // The restored text is still unsent: closing again re-stashes it, and
+    // teardown is idempotent (one entry, never two).
+    tab.teardown();
+    tab.teardown();
+    if (chat.composerStash.get("draft:c1:/p") !== "unsent draft" || chat.composerStash.size !== 1) {
+      throw new Error(`re-stash: ${JSON.stringify([...chat.composerStash])}`);
+    }
+    if (tab.mounted) throw new Error("torn-down pane still mounted");
+    // An empty composer leaves no entry behind.
+    tab.inputEl.value = "";
+    tab.tornDown = false;
+    tab.teardown();
+    if (chat.composerStash.size) throw new Error("an empty composer must not stash");
+  });
+
+  await check("session dialogue: session links navigate in place and the back arrow walks the history (spec/020)", async () => {
+    const realMount = SessionChatPane.prototype.mount;
+    // A skeleton mount: the history mechanics need the mounted/tornDown
+    // flags, getState(), and an inputEl seeded from the carried text — not
+    // the full chat DOM (covered by the checks above).
+    SessionChatPane.prototype.mount = async function () {
+      this.mounted = true;
+      this.tornDown = false;
+      this.inputEl = makeEl("textarea");
+      this.inputEl.value = this.prefill?.text || "";
+    };
+    try {
+      const chat = makeChatPlugin();
+      const modal = new SessionChatModal(chat.app, chat, { pane: { sessionId: "ses_1", connectorId: "c1" } });
+      await openModal(modal);
+      const first = modal.pane;
+      first.inputEl.value = "typed in ses_1";
+      // The header's subsession → main link.
+      first.openRelated({ connectorId: "c1", sessionId: "ses_0" });
+      await settle();
+      if (modal.pane === first) throw new Error("navigate must swap the pane");
+      if (!first.tornDown) throw new Error("the pane left behind must be torn down");
+      if (modal.pane.sessionId !== "ses_0") throw new Error(`navigated to ${modal.pane.sessionId}`);
+      if (chat.composerStash.size) throw new Error("navigation carries the text — it must not stash");
+      // Back: remounts the snapshot with its unsent text.
+      modal.back();
+      await settle();
+      if (modal.pane.sessionId !== "ses_1") throw new Error(`back landed on ${modal.pane.sessionId}`);
+      if (modal.pane.inputEl.value !== "typed in ses_1") throw new Error(`restored text: ${modal.pane.inputEl.value}`);
+      if (modal.history.length) throw new Error("the history must be consumed");
+      // Back at the end of the history closes the dialogue.
+      modal.back();
+      if (!modal.closed) throw new Error("back with an empty history must close the dialogue");
+      // A tab pane's session link opens a tab instead.
+      const tabCalls = [];
+      const tab = new SessionChatPane(makeEl("div"), { ...chat, openSession: (ref) => tabCalls.push(ref) }, { sessionId: "ses_1", connectorId: "c1" });
+      tab.openRelated({ connectorId: "c1", sessionId: "ses_0" });
+      if (tabCalls.length !== 1 || tabCalls[0].sessionId !== "ses_0") throw new Error("tab panes must open tabs for session links");
+    } finally {
+      SessionChatPane.prototype.mount = realMount;
+    }
+  });
+
+  await check("plugin: handoff routing, composer stash, live chat panes (spec/020)", async () => {
+    const calls = [];
+    const fake = {
+      openSessionDraft: (...args) => (calls.push(["draft", ...args]), Promise.resolve("leaf")),
+      openSession: (...args) => (calls.push(["session", ...args]), Promise.resolve("leaf")),
+    };
+    await OpenCodeSessionsPlugin.prototype.continueInTab.call(fake, {
+      sessionId: null,
+      draftDirectory: "/p",
+      connectorId: "c1",
+      snippetConfig: { ephemeral: {} },
+      prefill: { text: "t", model: null, agent: null },
+    });
+    await OpenCodeSessionsPlugin.prototype.continueInTab.call(fake, {
+      sessionId: "ses_1",
+      connectorId: "c1",
+      prefill: { text: "t", model: null, agent: "a" },
+    });
+    await OpenCodeSessionsPlugin.prototype.continueInTab.call(fake, null);
+    await OpenCodeSessionsPlugin.prototype.continueInTab.call(fake, { sessionId: null, draftDirectory: null });
+    if (calls.length !== 2) throw new Error(`routed calls: ${calls.length}`);
+    if (calls[0][0] !== "draft" || calls[0][1] !== "/p" || calls[0][2] !== "c1" || calls[0][4]?.text !== "t") {
+      throw new Error(`draft handoff: ${JSON.stringify(calls[0])}`);
+    }
+    if (calls[1][0] !== "session" || calls[1][1].sessionId !== "ses_1" || calls[1][2].prefill.agent !== "a") {
+      throw new Error(`session handoff: ${JSON.stringify(calls[1])}`);
+    }
+    // Stash semantics: empty text clears, take restores once.
+    const stash = { composerStash: new Map() };
+    OpenCodeSessionsPlugin.prototype.stashComposerText.call(stash, "k", "x");
+    OpenCodeSessionsPlugin.prototype.stashComposerText.call(stash, "k", "y");
+    if (stash.composerStash.get("k") !== "y") throw new Error("stash must keep the latest text");
+    if (OpenCodeSessionsPlugin.prototype.takeComposerStash.call(stash, "k") !== "y") throw new Error("take must restore");
+    if (stash.composerStash.size) throw new Error("take must consume");
+    OpenCodeSessionsPlugin.prototype.stashComposerText.call(stash, "k", "z");
+    OpenCodeSessionsPlugin.prototype.stashComposerText.call(stash, "k", "");
+    if (stash.composerStash.size) throw new Error("empty text must clear the stash");
+    // Live panes: mounted tab panes + dialogue panes only.
+    const panes = OpenCodeSessionsPlugin.prototype.openChatPanes.call({
+      openSessionViews: () => [{ pane: { mounted: true } }, { pane: { mounted: false } }],
+      dialogueModals: new Set([{ pane: { mounted: true } }, { pane: null }]),
+    });
+    if (panes.length !== 2) throw new Error(`live panes: ${panes.length}`);
   });
 
   // The toolbar's Tools button (spec/013 help + spec/018 sync tool): clicking

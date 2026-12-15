@@ -1,4 +1,4 @@
-const { Plugin, ItemView, MarkdownRenderChild, MarkdownRenderer, Menu, Modal, Notice, PluginSettingTab, Setting, setIcon, EditorSuggest, FuzzySuggestModal, TFile, TFolder } = require("obsidian");
+const { Plugin, ItemView, Component, MarkdownRenderChild, MarkdownRenderer, Menu, Modal, Notice, PluginSettingTab, Setting, setIcon, EditorSuggest, FuzzySuggestModal, TFile, TFolder } = require("obsidian");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -1463,7 +1463,7 @@ Combine freely: \`is:running #deep-work model:glm\`. Set a filter, then hit the 
 
 ## Chat, in one paragraph
 
-Click any session to open the live chat. Approvals and agent questions appear as banners you can answer inline; prompts can **steer** (join the running turn) or **queue** (wait for idle). The ⋮ menu renames and archives the session; subagents nest under their parent and their approval requests surface there too.
+Click any session to open the live chat in a tab — or its picture-in-picture button to open it in a dialogue over whatever you are reading. **+ New session** runs in that dialogue too: pick a directory (when several are configured), write, send; the header's ↗ **Open in separate page** moves the session to a tab with your text and agent/model picks, and closing a dialogue with unsent text keeps it for next time. Approvals and agent questions appear as banners you can answer inline; prompts can **steer** (join the running turn) or **queue** (wait for idle). The ⋮ menu renames and archives the session; subagents nest under their parent and their approval requests surface there too.
 
 ## Connectors
 
@@ -6197,6 +6197,23 @@ class SessionsDashboard {
     return button;
   }
 
+  // Icon button (cards + tables): opens the session in the dialogue (spec/
+  // 020) — the full chat in a modal over the dashboard. Quiet icon style
+  // shared with the note button; the card/row itself still opens a tab, so
+  // the button stops propagation.
+  dialogueButton(container, session) {
+    const button = container.createEl("button", {
+      cls: "opencode-sessions-dialogue-button",
+      attr: { "aria-label": "Open in dialogue", title: "Open in dialogue" },
+    });
+    setIcon(button, "picture-in-picture-2");
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.plugin.openSessionDialogue({ connectorId: this.connectorId, sessionId: session.id });
+    });
+    return button;
+  }
+
   renderCards(sessions) {
     for (const session of sessions) {
       const card = this.listEl.createDiv({
@@ -6231,8 +6248,12 @@ class SessionsDashboard {
         event.stopPropagation();
         this.copyId(session.id);
       });
-      if (session.tokensLabel) sub.appendText(` · ${session.tokensLabel} tokens`);
+      if (session.tokensLabel) sub.appendText(`· ${session.tokensLabel} tokens`);
       this.renderTagChips(sub, session);
+      // Bottom-right of the card's third row, after the content: the flex
+      // row pins it to the right edge of the last line without growing the
+      // row's line height.
+      if (!session.missing) this.dialogueButton(sub, session);
       this.renderSubsessions(card, session);
     }
   }
@@ -6270,6 +6291,7 @@ class SessionsDashboard {
       title.title = "Open session";
       const noteFile = this.sessionNoteFile(session);
       if (noteFile) this.noteButton(title, noteFile);
+      if (!session.missing) this.dialogueButton(title, session);
       row.createEl("td", {
         cls: `opencode-sessions-state opencode-sessions-state-${session.state || "none"}`,
         text: session.stateLabel,
@@ -6942,27 +6964,45 @@ function permissionView(request) {
   };
 }
 
-class SessionChatView extends ItemView {
-  constructor(leaf, plugin) {
-    super(leaf);
+// ---------------------------------------------------------------------------
+// Session chat pane (spec/020): the whole chat — header, transcript,
+// composer, approvals, notes — as a host-agnostic Component. Two hosts:
+// SessionChatView (workspace tab, below) and SessionChatModal (the session
+// dialogue). The pane keeps the `contentEl` name it was written against.
+// ---------------------------------------------------------------------------
+class SessionChatPane extends Component {
+  // options: { sessionId, connectorId, connectorName, draftDirectory,
+  //            snippetConfig, notesOpen, prefill: {text, model, agent},
+  //            dialogue: { navigate(ref), back(), openInTab(), setTitle(t) } }
+  // `dialogue` marks dialogue mode: session links navigate in place, the
+  // back arrow walks the dialogue's history, and the header gains the
+  // "open in separate page" button.
+  constructor(containerEl, plugin, options = {}) {
+    super(containerEl);
     this.plugin = plugin;
-    this.sessionId = plugin.pendingSessionRef?.sessionId || null;
-    this.connectorId = plugin.pendingSessionRef?.connectorId || null;
-    plugin.pendingSessionRef = null;
+    this.app = plugin.app;
+    this.contentEl = containerEl;
+    this.sessionId = options.sessionId || null;
+    this.connectorId = options.connectorId || null;
     // Connector name persisted alongside the id for resilience when the
     // connector was deleted between reloads (fall back by name, then default).
-    this.connectorName = null;
+    this.connectorName = options.connectorName || null;
     this.connector = null;
     this.driver = null;
     // Draft mode: a not-yet-created session in this directory; the server
     // session is created lazily when the first message is sent.
-    this.draftDirectory = plugin.pendingDraftDirectory || null;
-    plugin.pendingDraftDirectory = null;
+    this.draftDirectory = options.draftDirectory || null;
     // Snippet session config (spec/007): when the draft was started from a
     // config-carrying vibed block. Ephemeral keys prefill the selectors and
     // ride on session create; root-state keys gate at first send.
-    this.snippetConfig = plugin.pendingSnippetConfig || null;
-    plugin.pendingSnippetConfig = null;
+    this.snippetConfig = options.snippetConfig || null;
+    // Composer prefill (spec/020): text now, model/agent once the selectors
+    // are populated — a dialogue handing its pane to a tab, or a navigation
+    // step coming back.
+    this.prefill = isPlainObject(options.prefill) ? { ...options.prefill } : null;
+    this.dialogue = options.dialogue || null;
+    this.mounted = false;
+    this.tornDown = false;
     this.session = null;
     this.offline = false;
     this.busy = false;
@@ -7001,7 +7041,7 @@ class SessionChatView extends ItemView {
     this.lastLoadedAt = 0;
     this.refreshing = false;
     // Session notes panel: file binding + debounced autosave bookkeeping.
-    this.notesOpen = false;
+    this.notesOpen = !!options.notesOpen;
     this.notesPanelEl = null;
     this.noteFile = null;
     this.noteFrontmatter = null;
@@ -7057,18 +7097,6 @@ class SessionChatView extends ItemView {
     this.mcpAppObserver = null;
   }
 
-  getViewType() {
-    return VIEW_TYPE_SESSION;
-  }
-
-  getDisplayText() {
-    return this.session?.title ? `Chat: ${this.session.title}` : "OpenCode session";
-  }
-
-  getIcon() {
-    return "message-square";
-  }
-
   // Resolves the owning connector: by id, then persisted name, then the
   // default connector (covers legacy states and deleted connectors).
   resolveConnector() {
@@ -7093,9 +7121,10 @@ class SessionChatView extends ItemView {
     }
   }
 
-  // Persist across Obsidian reloads: workspace.json otherwise restores
-  // `"state": {}` and the tab keeps a stale title with no content.
-  // Obsidian calls setState() before onOpen() on restore.
+  // The persisted-shape state of the pane. The tab view returns it from
+  // getState() so it survives Obsidian reloads (workspace.json otherwise
+  // restores `"state": {}` and the tab keeps a stale title with no content);
+  // the dialogue snapshots it for its navigation history (spec/020).
   getState() {
     return {
       sessionId: this.sessionId,
@@ -7107,7 +7136,9 @@ class SessionChatView extends ItemView {
     };
   }
 
-  async setState(state) {
+  // Restores a getState() shape onto the not-yet-mounted fields. Obsidian
+  // calls the view's setState() before onOpen() on restore.
+  applyState(state) {
     if (state && typeof state === "object") {
       if (typeof state.connectorId === "string" && state.connectorId && !this.connectorId) {
         this.connectorId = state.connectorId;
@@ -7130,7 +7161,6 @@ class SessionChatView extends ItemView {
         if (!this.snippetConfig) this.snippetConfig = state.snippetConfig;
       }
     }
-    return super.setState ? super.setState(state) : undefined;
   }
 
   // Cache the capability descriptor per view; a broken driver must not
@@ -7157,7 +7187,10 @@ class SessionChatView extends ItemView {
     }, 3000);
   }
 
-  async onOpen() {
+  async mount() {
+    if (this.mounted) return;
+    this.mounted = true;
+    this.tornDown = false;
     this.contentEl.empty();
     this.contentEl.addClass("opencode-session-view");
     this.resolveConnector();
@@ -7173,12 +7206,14 @@ class SessionChatView extends ItemView {
       this.bindSession(this.sessionId);
       this.unsubscribeStream = this.plugin.subscribe(() => this.updateComposer());
       this.startPollingIfFileBacked();
+      this.applyComposerPrefill();
       await this.loadInitial();
       return;
     }
     if (this.draftDirectory) {
       this.buildSkeleton();
       this.unsubscribeStream = this.plugin.subscribe(() => this.updateComposer());
+      this.applyComposerPrefill();
       this.renderHeader();
       this.renderBadge();
       this.updateComposer();
@@ -7188,6 +7223,95 @@ class SessionChatView extends ItemView {
       return;
     }
     this.contentEl.createDiv({ cls: "opencode-session-empty", text: "No session selected." });
+  }
+
+  // Stash key (spec/020): a bound session by connector + id, a draft by its
+  // directory.
+  stashKey() {
+    return composerStashKey(this.connectorId, this.sessionId, this.draftDirectory);
+  }
+
+  // Composer prefill + stash (spec/020): an explicit prefill wins (a
+  // dialogue handing its pane to a tab, a navigation step coming back);
+  // otherwise text stashed for this session/directory — left behind by a
+  // dialogue closed with unsent input — is restored once. Model/agent ride
+  // along in `prefill` and are applied by loadModels()/loadAgents(), which
+  // (re)build the options.
+  applyComposerPrefill() {
+    if (!this.inputEl || this.readOnly) return;
+    let text = String(this.prefill?.text || "");
+    if (this.prefill) this.prefill.text = "";
+    if (!text) text = this.plugin.takeComposerStash(this.stashKey());
+    if (!text) return;
+    this.inputEl.value = text;
+    this.autoGrow();
+    this.updateComposer();
+  }
+
+  // A handoff arriving at an already-mounted pane (spec/020): "Open in
+  // separate page" targeted a session whose tab is already open. The text
+  // joins the composer — appended on a new line when something is typed —
+  // and the agent/model picks apply now (selectors populated) or with the
+  // pending loadModels()/loadAgents().
+  receivePrefill(prefill) {
+    if (!isPlainObject(prefill)) return;
+    const text = String(prefill.text || "");
+    const model = prefill.model || null;
+    const agent = prefill.agent || null;
+    if (!text && !model && !agent) return;
+    this.prefill = { ...(this.prefill || {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) };
+    if (text && this.inputEl) {
+      this.inputEl.value = this.inputEl.value ? `${this.inputEl.value}\n${text}` : text;
+      this.autoGrow();
+      this.updateComposer();
+    }
+    if (model && this.modelSelect?.options?.length) {
+      this.selectModelRef(model, null);
+      this.prefill.model = "";
+    }
+    if (agent && this.agentSelect?.options?.length) {
+      this.selectAgentId(agent);
+      this.prefill.agent = "";
+    }
+  }
+
+  // Everything a tab needs to continue this pane elsewhere (spec/020):
+  // the session/draft identity plus the unsent composer state.
+  handoff() {
+    const draft = this.isDraft();
+    return {
+      sessionId: draft ? null : this.sessionId || null,
+      connectorId: this.connectorId,
+      connectorName: this.connectorName,
+      draftDirectory: draft ? this.draftDirectory : null,
+      snippetConfig: draft ? this.snippetConfig : null,
+      prefill: {
+        text: this.inputEl?.value || "",
+        model: this.selectedModelRef(),
+        agent: this.selectedAgentId(),
+      },
+    };
+  }
+
+  // Session jumps from inside the chat (subsession → main session, subagent
+  // ask/question/subsession cards). A dialogue navigates in place through
+  // its history (spec/020); a tab opens another tab, as before.
+  openRelated(ref) {
+    if (this.dialogue?.navigate) this.dialogue.navigate(ref);
+    else this.plugin.openSession(ref);
+  }
+
+  // Header title, mirrored to the dialogue's modal title (spec/020): the
+  // dialogue shows the session title in its title bar and hides the
+  // in-pane copy.
+  setPaneTitle(text) {
+    this.titleEl.setText(text);
+    if (this.dialogue?.setTitle) this.dialogue.setTitle(text);
+  }
+
+  focusComposer() {
+    if (this.readOnly) return;
+    this.inputEl?.focus();
   }
 
   // (Re)wires the per-session event listener; used on open and again when a
@@ -7204,8 +7328,17 @@ class SessionChatView extends ItemView {
     );
   }
 
-  async onClose() {
+  // Tears the pane down (idempotent) — the former view onClose(). The
+  // hosts call it explicitly while the content element is still theirs;
+  // onunload() repeats it for the Component path (a tab leaf detaching).
+  // `stash: false` skips the composer stash when the text is carried
+  // elsewhere instead (handoff to a tab, in-dialogue navigation).
+  teardown({ stash = true } = {}) {
+    if (this.tornDown) return;
+    this.tornDown = true;
+    this.mounted = false;
     this.unsubscribed = true;
+    if (stash) this.plugin.stashComposerText(this.stashKey(), this.inputEl?.value || "");
     // Close the find bar: stop its DOM watcher and clear the global
     // highlight registry (CSS.highlights is document-scoped, not per-view).
     this.closeFind();
@@ -7229,6 +7362,10 @@ class SessionChatView extends ItemView {
     }
   }
 
+  onunload() {
+    this.teardown();
+  }
+
   buildSkeleton() {
     const { contentEl } = this;
     // Side-by-side layout: the chat column (everything below) plus an
@@ -7236,12 +7373,21 @@ class SessionChatView extends ItemView {
     const main = contentEl.createDiv({ cls: "oc-main" });
     const header = main.createDiv({ cls: "oc-header" });
     const titleRow = header.createDiv({ cls: "oc-header-row" });
+    const inDialogue = !!this.dialogue;
     this.backButton = titleRow.createEl("button", {
       cls: "oc-icon-button oc-back",
-      attr: { "aria-label": "Back to sessions" },
+      attr: {
+        "aria-label": inDialogue ? "Back" : "Back to sessions",
+        title: inDialogue
+          ? "Back — the previous session of this dialogue, or close it"
+          : "Back to sessions",
+      },
     });
     setIcon(this.backButton, "arrow-left");
-    this.backButton.addEventListener("click", () => this.plugin.activateView());
+    this.backButton.addEventListener("click", () => {
+      if (this.dialogue) this.dialogue.back();
+      else this.plugin.activateView();
+    });
     this.titleEl = titleRow.createEl("span", { cls: "oc-title", text: this.sessionId });
     // Connector chip: shown when this chat does not belong to the default
     // connector (e.g. a remote OpenCode server).
@@ -7259,15 +7405,16 @@ class SessionChatView extends ItemView {
     this.parentLinkEl.addEventListener("click", (event) => {
       event.stopPropagation();
       const parentId = this.parentSessionId();
-      if (parentId) this.plugin.openSession({ connectorId: this.connectorId, sessionId: parentId });
+      if (parentId) this.openRelated({ connectorId: this.connectorId, sessionId: parentId });
     });
     this.badgeEl = titleRow.createSpan({
       cls: "opencode-sessions-badge opencode-sessions-badge-none",
       text: "",
     });
     // Action block, anchored to the right edge of the header row:
-    // <Find (icon)> <Notes (icon)> <More (⋮: Copy ID, Refresh, and
-    // working-directory operations)>.
+    // <Find (icon)> <Env (icon)> <Open in page (icon; dialogue only)>
+    // <Notes (icon)> <More (⋮: Copy ID, Refresh, and working-directory
+    // operations)>.
     const headerActions = titleRow.createDiv({ cls: "oc-header-actions" });
     this.findButton = headerActions.createEl("button", {
       cls: "oc-icon-button oc-find-toggle",
@@ -7291,6 +7438,21 @@ class SessionChatView extends ItemView {
     const envCaps = this.driverCapabilities();
     this.envButton.style.display = envCaps.mcp || envCaps.commands ? "" : "none";
     this.envButton.addEventListener("click", () => this.showEnvironment());
+    // Open in a separate page (spec/020, dialogue only): closes the
+    // dialogue and continues this session — a not-yet-sent draft or a
+    // running one — in a workspace tab, carrying the composer's unsent
+    // text and the agent/model picks.
+    if (this.dialogue) {
+      this.openTabButton = headerActions.createEl("button", {
+        cls: "oc-icon-button oc-open-tab",
+        attr: {
+          "aria-label": "Open in separate page",
+          title: "Open in separate page — continue in a tab, carrying the draft text and agent/model",
+        },
+      });
+      setIcon(this.openTabButton, "square-arrow-out-up-right");
+      this.openTabButton.addEventListener("click", () => this.dialogue.openInTab());
+    }
     this.notesButton = headerActions.createEl("button", {
       cls: "oc-icon-button oc-notes-toggle",
       attr: { "aria-label": "Session notes" },
@@ -8054,7 +8216,7 @@ class SessionChatView extends ItemView {
     }
     if (!this.session) {
       if (this.isDraft()) {
-        this.titleEl.setText("New session");
+        this.setPaneTitle("New session");
         this.metaEl.setText(
           [
             `Draft in ${this.draftDirectory}`,
@@ -8066,7 +8228,7 @@ class SessionChatView extends ItemView {
       }
       return;
     }
-    this.titleEl.setText(this.session.title || "Untitled session");
+    this.setPaneTitle(this.session.title || "Untitled session");
     // Subsession indicator: API sessions carry parentID, the offline DB
     // fallback parent_id — parentSessionId() normalizes both.
     if (this.parentLinkEl) {
@@ -8539,6 +8701,12 @@ class SessionChatView extends ItemView {
       const ref = normalizeModelRef(this.snippetConfig.ephemeral.model);
       if (ref) this.selectModelRef(ref, null);
     }
+    // A carried pick (spec/020 — a dialogue handoff or a navigation step
+    // coming back) outranks both: it is what the user chose.
+    if (this.prefill?.model) {
+      this.selectModelRef(this.prefill.model, null);
+      this.prefill.model = "";
+    }
     select.style.display = "";
   }
 
@@ -8648,6 +8816,11 @@ class SessionChatView extends ItemView {
     // the option when the location does not list it yet.
     if (!current && this.snippetConfig?.ephemeral?.agent) {
       this.selectAgentId(String(this.snippetConfig.ephemeral.agent));
+    }
+    // A carried pick (spec/020) outranks the snippet default.
+    if (this.prefill?.agent) {
+      this.selectAgentId(String(this.prefill.agent));
+      this.prefill.agent = "";
     }
     select.style.display = "";
   }
@@ -9934,7 +10107,7 @@ class SessionChatView extends ItemView {
           this.session.title = data.title;
           this.renderHeader();
         }
-        this.titleEl.setText(data.title || this.titleEl.getText());
+        this.setPaneTitle(data.title || this.titleEl.getText());
         break;
       case "session.archived":
       case "session.unarchived":
@@ -10317,7 +10490,7 @@ class SessionChatView extends ItemView {
       allow.addEventListener("click", () => this.replyToDescendantPermission(ask, "once"));
       const open = actions.createEl("button", { cls: "oc-permission-open", text: "Open subsession" });
       open.addEventListener("click", () =>
-        this.plugin.openSession({ connectorId: this.connectorId, sessionId: ask.sessionID }),
+        this.openRelated({ connectorId: this.connectorId, sessionId: ask.sessionID }),
       );
     }
     for (const sessionId of this.descendantQuestionIds) {
@@ -10329,7 +10502,7 @@ class SessionChatView extends ItemView {
       });
       const open = row.createEl("button", { cls: "oc-permission-open", text: "Open subsession" });
       open.addEventListener("click", () =>
-        this.plugin.openSession({ connectorId: this.connectorId, sessionId }),
+        this.openRelated({ connectorId: this.connectorId, sessionId }),
       );
     }
     // Async subagents in flight (spec/014): the parent's turn is done, so
@@ -10357,7 +10530,7 @@ class SessionChatView extends ItemView {
         }
         const open = row.createEl("button", { cls: "oc-permission-open", text: "Open" });
         open.addEventListener("click", () =>
-          this.plugin.openSession({ connectorId: this.connectorId, sessionId: child.id }),
+          this.openRelated({ connectorId: this.connectorId, sessionId: child.id }),
         );
       }
     }
@@ -11150,9 +11323,292 @@ class SessionChatView extends ItemView {
   }
 }
 
+// Composer stash key (spec/020): a bound session by connector + id, a draft
+// by its directory; null with neither (nothing to stash under).
+function composerStashKey(connectorId, sessionId, draftDirectory) {
+  if (sessionId) return `session:${connectorId || ""}:${sessionId}`;
+  if (draftDirectory) return `draft:${connectorId || ""}:${draftDirectory}`;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
-// New-session directory picker: card list of the configured working
-// directories; picking one opens a draft chat in a new tab.
+// Session chat tab (workspace leaf): a thin shell around SessionChatPane.
+// The pane is bound to the view's content element, the leaf persists the
+// pane's getState() shape, and the tab title follows the session.
+// ---------------------------------------------------------------------------
+
+class SessionChatView extends ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    // ItemView creates its content element in the constructor, so the pane
+    // can bind to it here; its fields stay writable before mount() —
+    // Obsidian calls setState() before onOpen() on restore.
+    this.pane = new SessionChatPane(this.contentEl, plugin, {
+      sessionId: plugin.pendingSessionRef?.sessionId || null,
+      connectorId: plugin.pendingSessionRef?.connectorId || null,
+      draftDirectory: plugin.pendingDraftDirectory || null,
+      snippetConfig: plugin.pendingSnippetConfig || null,
+      prefill: plugin.pendingPrefill || null,
+    });
+    plugin.pendingSessionRef = null;
+    plugin.pendingDraftDirectory = null;
+    plugin.pendingSnippetConfig = null;
+    plugin.pendingPrefill = null;
+  }
+
+  getViewType() {
+    return VIEW_TYPE_SESSION;
+  }
+
+  getDisplayText() {
+    const title = this.pane?.session?.title;
+    return title ? `Chat: ${title}` : "OpenCode session";
+  }
+
+  getIcon() {
+    return "message-square";
+  }
+
+  getState() {
+    return this.pane.getState();
+  }
+
+  async setState(state, result) {
+    this.pane.applyState(state);
+    return super.setState ? super.setState(state, result) : undefined;
+  }
+
+  async onOpen() {
+    // addChild: the pane's registered events/dom listeners unload with the
+    // leaf (its onunload repeats the teardown).
+    this.addChild(this.pane);
+    await this.pane.mount();
+  }
+
+  async onClose() {
+    this.pane?.teardown();
+  }
+
+  // Host-facing pass-through for the dialogue's handoff (spec/020).
+  receivePrefill(prefill) {
+    this.pane?.receivePrefill(prefill);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// New-session directory picker body (shared by the tab view and the session
+// dialogue's picker phase, spec/020): card list of the configured working
+// directories; picking one calls onPick(directory). `heading: false` drops
+// the in-content heading — the dialogue titles itself.
+// ---------------------------------------------------------------------------
+
+function renderDirectoryPicker(container, plugin, { directories, connectorId, snippetConfig, onPick, heading = true }) {
+  container.empty();
+  if (heading) {
+    const header = container.createDiv({ cls: "oc-picker-header" });
+    header.createEl("h2", { text: "New OpenCode session" });
+    header.createDiv({
+      cls: "oc-picker-sub",
+      text: "Pick a working directory — the session is created when you send the first message.",
+    });
+  }
+  const cards = container.createDiv({ cls: "opencode-sessions-cards" });
+  for (const directory of directories) {
+    const card = cards.createDiv({ cls: "opencode-sessions-card" });
+    card.addEventListener("click", () => onPick(directory));
+    const head = card.createDiv({ cls: "opencode-sessions-card-head" });
+    const titleWrap = head.createSpan({ cls: "oc-picker-title" });
+    setIcon(titleWrap.createSpan({ cls: "oc-picker-icon" }), "folder");
+    titleWrap.createSpan({
+      cls: "opencode-sessions-card-title",
+      text: directory === plugin.vaultRoot ? "This vault" : path.basename(directory) || directory,
+    });
+    // Per-card ⋮: the same working-directory section as the chat header —
+    // copy/open/terminal a candidate directory before picking it. The card
+    // itself is the click target, so the button stops propagation.
+    const headRight = head.createSpan({ cls: "opencode-sessions-card-head-right" });
+    const menuButton = headRight.createEl("button", {
+      cls: "opencode-sessions-card-menu",
+      attr: { "aria-label": "Directory actions", title: "Directory actions" },
+    });
+    setIcon(menuButton, "more-vertical");
+    menuButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const menu = new Menu();
+      appendDirectoryMenuItems(menu, directory, false);
+      menu.showAtMouseEvent(event);
+    });
+    card.createDiv({
+      cls: "opencode-sessions-card-meta",
+      text: displayDirectory(directory, plugin.vaultRoot),
+    });
+    card.createDiv({
+      cls: "opencode-sessions-card-sub",
+      text: directory,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Session dialogue (spec/020): the full chat inside a wide modal — opened
+// from a dashboard card's picture-in-picture button, or by the "+ New
+// session" flow (a directory picker first when several directories are
+// configured; the draft chat then replaces it in place). One pane at a
+// time. Session links inside the chat (subsession → main session, subagent
+// cards) navigate in place through a history of visited panes — the header's
+// back arrow walks it and closes the dialogue at its end. "Open in separate
+// page" hands the pane to a workspace tab. Closing with unsent composer text
+// stashes it for the next composer of that session.
+// ---------------------------------------------------------------------------
+
+class SessionChatModal extends Modal {
+  // options: { picker: { directories, connectorId, snippetConfig } } for the
+  // picker phase, or { pane: <SessionChatPane options> } for the chat phase.
+  constructor(app, plugin, options = {}) {
+    super(app);
+    this.plugin = plugin;
+    this.picker = options.picker || null;
+    this.paneOptions = options.pane || null;
+    this.pane = null;
+    this.history = []; // getState() snapshots (+ unsent text) of panes left behind
+    this.closed = false;
+    this.handingOff = false;
+  }
+
+  async onOpen() {
+    this.modalEl.addClass("vibed-chat-modal");
+    this.plugin.dialogueModals.add(this);
+    if (this.picker) {
+      this.renderPicker();
+      return;
+    }
+    await this.showPane(this.paneOptions || {}, { push: false });
+  }
+
+  onClose() {
+    this.closed = true;
+    this.plugin.dialogueModals.delete(this);
+    // stash: true — a plain close keeps unsent text for the next composer of
+    // this session (a handoff/navigation already carried it elsewhere).
+    this.disposePane(this.pane, { stash: true });
+    this.pane = null;
+    this.history = [];
+  }
+
+  disposePane(pane, { stash }) {
+    if (!pane) return;
+    pane.teardown({ stash });
+    try {
+      pane.unload();
+    } catch {
+      // never loaded — nothing to release
+    }
+  }
+
+  // Swaps the current pane for a new one. `push` snapshots the pane left
+  // behind (its state + unsent composer text) so back() remounts it as it
+  // was; the text is carried into the snapshot, never stashed twice.
+  async showPane(options, { push = true } = {}) {
+    const previous = this.pane;
+    if (previous) {
+      if (push) {
+        this.history.push({ ...previous.getState(), prefill: { text: previous.inputEl?.value || "" } });
+      }
+      this.disposePane(previous, { stash: false });
+      this.pane = null;
+    }
+    this.modalEl.removeClass("vibed-chat-picker");
+    this.contentEl.empty();
+    // Title before the session's own arrives (renderHeader mirrors it):
+    // an empty Obsidian modal title hides the whole title bar, so it must
+    // never collapse and re-open mid-load.
+    this.setTitle(options.draftDirectory ? "New session" : "OpenCode session");
+    const container = this.contentEl.createDiv({ cls: "vibed-chat-pane" });
+    const pane = new SessionChatPane(container, this.plugin, {
+      ...options,
+      dialogue: {
+        navigate: (ref) => this.navigate(ref),
+        back: () => this.back(),
+        openInTab: () => this.openInTab(),
+        setTitle: (text) => this.setTitle(text),
+      },
+    });
+    this.pane = pane;
+    pane.load();
+    try {
+      await pane.mount();
+    } catch (error) {
+      new Notice(`Could not open session: ${error.message}`);
+    }
+    if (this.closed || this.pane !== pane) return;
+    pane.focusComposer();
+  }
+
+  // Picker phase: the directory cards; picking one replaces them with the
+  // draft chat in place.
+  renderPicker() {
+    this.setTitle("New session");
+    this.modalEl.addClass("vibed-chat-picker");
+    renderDirectoryPicker(this.contentEl, this.plugin, {
+      directories: this.picker.directories,
+      connectorId: this.picker.connectorId,
+      snippetConfig: this.picker.snippetConfig,
+      heading: false,
+      onPick: (directory) =>
+        this.showPane(
+          {
+            draftDirectory: directory,
+            connectorId: this.picker.connectorId,
+            snippetConfig: this.picker.snippetConfig,
+          },
+          { push: false },
+        ),
+    });
+  }
+
+  // In-place navigation (subsession → main session, subagent cards).
+  async navigate(ref) {
+    const { connectorId, sessionId, unknownConnector } = this.plugin.resolveSessionRef(ref);
+    if (unknownConnector) {
+      new Notice(`Unknown connector: ${unknownConnector}`);
+      return;
+    }
+    // Links stay inside the current pane's connector.
+    const owner = connectorId || this.pane?.connectorId || null;
+    // Already there (or a double click mid-swap): nothing to do.
+    if (!sessionId || !this.pane || this.pane.sessionId === sessionId) return;
+    await this.showPane({ sessionId, connectorId: owner }, { push: true });
+  }
+
+  // Header back arrow: the previous session of this dialogue, or close.
+  back() {
+    const previous = this.history.pop();
+    if (!previous) {
+      this.close();
+      return;
+    }
+    this.showPane(previous, { push: false });
+  }
+
+  // "Open in separate page": the pane's session — draft or running —
+  // continues in a workspace tab with the composer state carried along.
+  openInTab() {
+    const pane = this.pane;
+    if (!pane || this.handingOff) return;
+    this.handingOff = true;
+    const handoff = pane.handoff();
+    this.disposePane(pane, { stash: false }); // the text is carried, not stashed
+    this.pane = null;
+    this.close();
+    this.plugin.continueInTab(handoff);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// New-session directory picker tab. Since spec/020 the "+ New session" flow
+// runs inside the session dialogue instead; the view stays registered so a
+// saved layout that still references it restores cleanly.
 // ---------------------------------------------------------------------------
 
 class NewSessionView extends ItemView {
@@ -11193,50 +11649,13 @@ class NewSessionView extends ItemView {
   }
 
   render() {
-    const { contentEl } = this;
     if (!this.directories) return;
-    contentEl.empty();
-    const header = contentEl.createDiv({ cls: "oc-picker-header" });
-    header.createEl("h2", { text: "New OpenCode session" });
-    header.createDiv({
-      cls: "oc-picker-sub",
-      text: "Pick a working directory — the session is created when you send the first message.",
+    renderDirectoryPicker(this.contentEl, this.plugin, {
+      directories: this.directories,
+      connectorId: this.connectorId,
+      snippetConfig: this.snippetConfig,
+      onPick: (directory) => this.plugin.openSessionDraft(directory, this.connectorId, this.snippetConfig),
     });
-    const cards = contentEl.createDiv({ cls: "opencode-sessions-cards" });
-    for (const directory of this.directories) {
-      const card = cards.createDiv({ cls: "opencode-sessions-card" });
-      card.addEventListener("click", () => this.plugin.openSessionDraft(directory, this.connectorId, this.snippetConfig));
-      const head = card.createDiv({ cls: "opencode-sessions-card-head" });
-      const titleWrap = head.createSpan({ cls: "oc-picker-title" });
-      setIcon(titleWrap.createSpan({ cls: "oc-picker-icon" }), "folder");
-      titleWrap.createSpan({
-        cls: "opencode-sessions-card-title",
-        text: directory === this.plugin.vaultRoot ? "This vault" : path.basename(directory) || directory,
-      });
-      // Per-card ⋮: the same working-directory section as the chat header —
-      // copy/open/terminal a candidate directory before picking it. The card
-      // itself is the click target, so the button stops propagation.
-      const headRight = head.createSpan({ cls: "opencode-sessions-card-head-right" });
-      const menuButton = headRight.createEl("button", {
-        cls: "opencode-sessions-card-menu",
-        attr: { "aria-label": "Directory actions", title: "Directory actions" },
-      });
-      setIcon(menuButton, "more-vertical");
-      menuButton.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const menu = new Menu();
-        appendDirectoryMenuItems(menu, directory, false);
-        menu.showAtMouseEvent(event);
-      });
-      card.createDiv({
-        cls: "opencode-sessions-card-meta",
-        text: displayDirectory(directory, this.plugin.vaultRoot),
-      });
-      card.createDiv({
-        cls: "opencode-sessions-card-sub",
-        text: directory,
-      });
-    }
   }
 }
 
@@ -12778,8 +13197,14 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.pendingSessionRef = null;
     this.pendingDraftDirectory = null;
     this.pendingSnippetConfig = null;
+    this.pendingPrefill = null;
     this.pendingPickerDirectories = null;
     this.pendingPickerSnippetConfig = null;
+    // Composer stash (spec/020): stash key -> unsent text a dialogue left
+    // behind, in memory for the lifetime of the app session.
+    this.composerStash = new Map();
+    // Open session dialogues (spec/020) — reached by the open-chat broadcasts.
+    this.dialogueModals = new Set();
 
     this.registry = new ConnectorRegistry(this);
     this.registry.init();
@@ -12978,7 +13403,7 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         if (leaf && leaf.view instanceof SessionChatView) {
-          leaf.view.onBecameActive().catch(() => {});
+          leaf.view.pane?.onBecameActive().catch(() => {});
         } else if (leaf && leaf.view instanceof OpenCodeSessionsView) {
           leaf.view.refresh().catch(() => {});
         }
@@ -12997,6 +13422,14 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
   onunload() {
     if (this.refreshTimer) window.clearInterval(this.refreshTimer);
     if (this.listRefreshTimer) window.clearTimeout(this.listRefreshTimer);
+    // Open dialogues are plugin UI, not leaves — close them (stashes unsent text).
+    for (const modal of [...(this.dialogueModals || [])]) {
+      try {
+        modal.close();
+      } catch {
+        // already closing
+      }
+    }
     this.registry?.dispose();
     this.listeners.clear();
     this.sessionListeners.clear();
@@ -13028,6 +13461,21 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     return () => this.listeners.delete(listener);
   }
 
+  // Composer stash (spec/020): unsent text a dialogue left behind, keyed by
+  // composerStashKey(). Empty text clears; take restores once.
+  stashComposerText(key, text) {
+    if (!key) return;
+    if (text) this.composerStash.set(key, text);
+    else this.composerStash.delete(key);
+  }
+
+  takeComposerStash(key) {
+    if (!key || !this.composerStash.has(key)) return "";
+    const text = this.composerStash.get(key);
+    this.composerStash.delete(key);
+    return text;
+  }
+
   subscribeSession(sessionId, listener) {
     if (typeof listener !== "function") return () => {};
     let set = this.sessionListeners.get(sessionId);
@@ -13055,11 +13503,11 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
   }
 
   // After the notes index is (re)built, open chat panels that rendered
-  // against an empty index re-resolve their note binding.
+  // against an empty index re-resolve their note binding (tabs and
+  // dialogues alike, spec/020).
   refreshNoteBindings() {
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_SESSION)) {
-      const view = leaf.view;
-      if (view instanceof SessionChatView) view.refreshNoteBinding();
+    for (const pane of this.openChatPanes()) {
+      pane.refreshNoteBinding();
     }
   }
 
@@ -13084,13 +13532,13 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     const sessionId = data.sessionID || (type === "form.created" ? data.form?.sessionID : undefined);
     // "global" is the reserved owner of Location-scoped MCP elicitation
     // forms (spec/012 §2): not a real session, so it never gets live state
-    // or session listeners — instead every open chat view of this driver
+    // or session listeners — instead every open chat pane of this driver
     // re-polls its location's forms.
     if (sessionId === "global") {
       if (type.startsWith("form.")) {
-        for (const view of this.openSessionViews()) {
-          if (view.driver === driver && typeof view.refreshPendingQuestion === "function") {
-            view.refreshPendingQuestion().catch(() => {});
+        for (const pane of this.openChatPanes()) {
+          if (pane.driver === driver && typeof pane.refreshPendingQuestion === "function") {
+            pane.refreshPendingQuestion().catch(() => {});
           }
         }
       }
@@ -13151,17 +13599,31 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     }
   }
 
+  // Every live chat pane (spec/020): the tabs' panes plus the dialogues'.
+  // The unit the open-chat broadcasts work on — a pane carries the methods
+  // the view used to (refreshIfStale, refreshAfterReconnect,
+  // refreshPendingQuestion, driver).
+  openChatPanes() {
+    const panes = this.openSessionViews()
+      .map((view) => view.pane)
+      .filter((pane) => pane?.mounted);
+    for (const modal of this.dialogueModals || []) {
+      if (modal.pane?.mounted) panes.push(modal.pane);
+    }
+    return panes;
+  }
+
   async refreshOpenSessions(reason = "") {
-    const views = this.openSessionViews();
-    if (!views.length) {
+    const panes = this.openChatPanes();
+    if (!panes.length) {
       this.emitChange();
       return;
     }
     const force = reason === "reconnect" || reason === "layout-ready" || reason === "manual";
     await Promise.all(
-      views.map((view) => {
-        if (reason === "reconnect") return view.refreshAfterReconnect().catch(() => {});
-        return view.refreshIfStale({ force }).catch(() => {});
+      panes.map((pane) => {
+        if (reason === "reconnect") return pane.refreshAfterReconnect().catch(() => {});
+        return pane.refreshIfStale({ force }).catch(() => {});
       }),
     );
     this.emitChange();
@@ -13170,8 +13632,8 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
   // Called when the page becomes visible while still connected: refresh
   // tabs that went stale in the background (laptop sleep, throttled tab).
   refreshStaleSessions() {
-    for (const view of this.openSessionViews()) {
-      view.refreshIfStale().catch(() => {});
+    for (const pane of this.openChatPanes()) {
+      pane.refreshIfStale().catch(() => {});
     }
   }
 
@@ -13295,9 +13757,11 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.app.workspace.revealLeaf(leaf);
   }
 
-  // Opens a session chat. Accepts { connectorId, sessionId }, the string
-  // "connectorName:sessionId", or a bare session id (default connector).
-  async openSession(ref) {
+  // Opens a session chat in a tab. Accepts { connectorId, sessionId }, the
+  // string "connectorName:sessionId", or a bare session id (default
+  // connector). options.prefill ({text, model, agent}) seeds the composer —
+  // a dialogue handoff (spec/020); it is ephemeral, never persisted state.
+  async openSession(ref, options = {}) {
     const { connectorId, sessionId, unknownConnector } = this.resolveSessionRef(ref);
     if (unknownConnector) {
       new Notice(`Unknown connector: ${unknownConnector}`);
@@ -13310,24 +13774,29 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
       return;
     }
     const resolvedConnectorId = entry.connector.id;
+    const prefill = isPlainObject(options.prefill) ? options.prefill : null;
     const existing = this.app.workspace
       .getLeavesOfType(VIEW_TYPE_SESSION)
       .find(
         (leaf) =>
           leaf.view instanceof SessionChatView &&
-          leaf.view.connectorId === resolvedConnectorId &&
-          leaf.view.sessionId === sessionId,
+          leaf.view.pane.connectorId === resolvedConnectorId &&
+          leaf.view.pane.sessionId === sessionId,
       );
     if (existing) {
       this.app.workspace.revealLeaf(existing);
       // Previously this just revealed a potentially stale tab (missed SSE
       // while elsewhere). Refresh stale/offline content on pick.
       if (existing.view instanceof SessionChatView) {
-        existing.view.refreshIfStale().catch(() => {});
+        existing.view.pane.refreshIfStale().catch(() => {});
+        // A dialogue handoff aimed at a session that is already open in a
+        // tab: carry the composer state into that tab (spec/020).
+        existing.view.receivePrefill(prefill);
       }
       return existing;
     }
     this.pendingSessionRef = { connectorId: resolvedConnectorId, sessionId };
+    this.pendingPrefill = prefill;
     const leaf = this.app.workspace.getLeaf("tab");
     await leaf.setViewState({
       type: VIEW_TYPE_SESSION,
@@ -13336,6 +13805,49 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     });
     this.app.workspace.revealLeaf(leaf);
     return leaf;
+  }
+
+  // Opens a session in the dialogue (spec/020) — the dashboard card button.
+  // The modal is centred on the app window, so it works from the narrow
+  // sidebar view as well as from note embeds.
+  openSessionDialogue(ref) {
+    const { connectorId, sessionId, unknownConnector } = this.resolveSessionRef(ref);
+    if (unknownConnector) {
+      new Notice(`Unknown connector: ${unknownConnector}`);
+      return null;
+    }
+    if (!sessionId) return null;
+    const entry = this.registry.get(connectorId) || this.registry.defaultConnector();
+    if (!entry) {
+      new Notice("OpenCode Sessions: no connector configured");
+      return null;
+    }
+    const modal = new SessionChatModal(this.app, this, {
+      pane: { sessionId, connectorId: entry.connector.id },
+    });
+    modal.open();
+    return modal;
+  }
+
+  // "Open in separate page" from the session dialogue (spec/020): continue
+  // its pane in a workspace tab — a bound session (revealing an existing
+  // tab) or a not-yet-sent draft (a new draft tab) — with the unsent
+  // composer text and the agent/model picks carried along.
+  async continueInTab(handoff) {
+    if (!isPlainObject(handoff)) return null;
+    if (!handoff.sessionId) {
+      if (!handoff.draftDirectory) return null;
+      return this.openSessionDraft(
+        handoff.draftDirectory,
+        handoff.connectorId,
+        handoff.snippetConfig,
+        handoff.prefill,
+      );
+    }
+    return this.openSession(
+      { connectorId: handoff.connectorId, sessionId: handoff.sessionId },
+      { prefill: handoff.prefill },
+    );
   }
 
   // Normalizes any accepted ref form. A bare string without ":" resolves to
@@ -13357,10 +13869,11 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     return { connectorId: entry.connector.id, sessionId };
   }
 
-  // New-session flow: single configured directory goes straight to a draft
-  // chat; several open the directory picker. The `connector` option is
-  // authoritative end-to-end — directories come from ITS config and the
-  // draft is pinned to IT, never silently to the default connector.
+  // New-session flow (inside the session dialogue, spec/020): single
+  // configured directory goes straight to a draft chat; several open the
+  // directory picker first. The `connector` option is authoritative
+  // end-to-end — directories come from ITS config and the draft is pinned to
+  // IT, never silently to the default connector.
   async newSession(options = {}) {
     const entry = this.connectorForOptions(options);
     let draftsCapable = false;
@@ -13414,17 +13927,26 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     }
     const exactDirs = [...exact];
     const snippet = options.snippet || null;
-    if (exactDirs.length === 1) {
-      await this.openSessionDraft(exactDirs[0], entry.connector.id, snippet);
-      return;
-    }
-    await this.activateNewSessionPicker(exactDirs, entry.connector.id, snippet);
+    // The session dialogue hosts the whole flow (spec/020): one configured
+    // directory goes straight to the draft chat; several open the directory
+    // picker inside the dialogue and the draft replaces it in place.
+    new SessionChatModal(this.app, this, {
+      picker: exactDirs.length > 1 ? { directories: exactDirs, connectorId: entry.connector.id, snippetConfig: snippet } : null,
+      pane:
+        exactDirs.length === 1
+          ? { draftDirectory: exactDirs[0], connectorId: entry.connector.id, snippetConfig: snippet }
+          : null,
+    }).open();
   }
 
-  async openSessionDraft(directory, connectorId = null, snippetConfig = null) {
+  // Opens a draft chat in a tab. `prefill` seeds the composer (a dialogue
+  // handoff, spec/020) — ephemeral, rides on pendingPrefill, never on the
+  // persisted view state.
+  async openSessionDraft(directory, connectorId = null, snippetConfig = null, prefill = null) {
     const resolvedConnectorId = connectorId || this.registry.defaultConnector()?.connector.id || null;
     this.pendingDraftDirectory = directory;
     this.pendingSnippetConfig = snippetConfig;
+    this.pendingPrefill = isPlainObject(prefill) ? prefill : null;
     this.pendingSessionRef = { connectorId: resolvedConnectorId, sessionId: null };
     const leaf = this.app.workspace.getLeaf("tab");
     await leaf.setViewState({
@@ -13432,21 +13954,6 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
       active: true,
       state: { draftDirectory: directory, connectorId: resolvedConnectorId, snippetConfig },
     });
-    this.app.workspace.revealLeaf(leaf);
-    return leaf;
-  }
-
-  async activateNewSessionPicker(directories, connectorId = null, snippetConfig = null) {
-    let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_NEW_SESSION)[0];
-    if (leaf && leaf.view instanceof NewSessionView) {
-      leaf.view.setDirectories(directories, connectorId, snippetConfig);
-    } else {
-      this.pendingPickerDirectories = directories;
-      this.pendingPickerConnectorId = connectorId;
-      this.pendingPickerSnippetConfig = snippetConfig;
-      leaf = this.app.workspace.getLeaf("tab");
-      await leaf.setViewState({ type: VIEW_TYPE_NEW_SESSION, active: true });
-    }
     this.app.workspace.revealLeaf(leaf);
     return leaf;
   }
