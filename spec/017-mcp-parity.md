@@ -90,6 +90,24 @@ config key the actions use). Otherwise the row is unchanged.
   API), not config. One hint was wrong: `references` is a named map
   (`{"docs": "../docs"}`), not a list — the autocomplete detail now says so.
 
+## Erratum (2026-12-15, after 0.24.0) — the actions were location-less
+
+The popup's Connect/Disconnect called `POST …/mcp/{server}/{action}`
+without `location[directory]`, while the list above the buttons is the
+session's. The server applied the action in its **default location** (the
+service's working directory, `~` here), so a connect succeeded where the
+popup was not looking and the row stayed "disabled" — found in the manual
+check after 0.24.0 (ai-elements: connected in `~`, disabled in the session's
+directory).
+
+- `mcpServerAction(name, action, directory)` carries the session's
+  directory; none (a session without one) keeps the server-default
+  behaviour.
+- The prefix probe no longer falls past a 404 that carries the server's
+  message (an unknown server is the answer, not a wrong path).
+- Smoke test: the exact URL with and without a directory, the fallback, the
+  server's own 404.
+
 ## Deferred — needs a live check
 
 The elicitation poll uses the undocumented

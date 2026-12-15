@@ -2580,8 +2580,13 @@ class OpenCodeClient {
   // under /api/experimental/mcp/…, newer builds moved them to /api/mcp/… —
   // probe in order and cache the working prefix. A connect on an OAuth
   // server may reply with an authorizationUrl the caller must open.
-  async mcpServerAction(name, action) {
-    const suffix = `mcp/${encodeURIComponent(name)}/${action}`;
+  //
+  // The routes are location-scoped: without `directory` the server acts in
+  // its default location (the service's working directory) while the popup
+  // lists the session's — so a connect "worked" where nobody was looking.
+  // A session without a directory keeps the old server-default behaviour.
+  async mcpServerAction(name, action, directory) {
+    const suffix = `mcp/${encodeURIComponent(name)}/${action}${this.locationQuery(directory || "")}`;
     const prefixes = this.mcpActionPrefix
       ? [this.mcpActionPrefix]
       : ["/api/experimental/", "/api/"];
@@ -2594,8 +2599,9 @@ class OpenCodeClient {
       } catch (error) {
         lastError = error;
         // Only a wrong path (404/405) justifies the next prefix; auth,
-        // network, and server errors fail identically for both.
-        if (!/^40[45]/.test(String(error.message))) throw error;
+        // network, and server errors fail identically for both. The server's
+        // own 404s carry a message and are the answer.
+        if (!/^40[45]/.test(String(error.message)) || mcpAppServerMessage(error)) throw error;
       }
     }
     throw lastError;
@@ -11830,13 +11836,16 @@ class SessionEnvironmentModal extends Modal {
     }
   }
 
+  // The row's button: connect (also for a server the config disabled — at
+  // runtime, until the server restarts) or disconnect, in the session's
+  // directory — the one the list above it shows.
   async runMcpAction(server, button) {
     const action = server.status === "connected" ? "disconnect" : "connect";
     this.actionInFlight = true;
     button.disabled = true;
     button.setText("…");
     try {
-      const response = await this.client.mcpServerAction(server.name, action);
+      const response = await this.client.mcpServerAction(server.name, action, this.directory);
       const result = isPlainObject(response?.data) ? response.data : isPlainObject(response) ? response : {};
       if (result.authorizationUrl) {
         new Notice(`${server.name}: authorization required — opening the authorization page`);

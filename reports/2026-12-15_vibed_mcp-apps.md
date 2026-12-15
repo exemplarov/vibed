@@ -131,3 +131,21 @@ missed), a pending ask → waiting, a pending question → question, else
 idle. Regression check in the smoke test drives the real driver through
 the exact event sequence (48/48). The ask itself still shows "Needs
 approval", which is how the banner is found.
+
+## Addendum — the popup's Connect "did nothing"
+
+Found right after 0.24.0 shipped: *Session environment → MCP servers*
+showed every server, but Connect left the row at "disabled". The server
+told the story at once: `ai-elements` was **connected** in the service's
+default location (`~`) and still disabled in the session's directory —
+the popup's action carried no `location`, so it acted where the popup was
+not looking. Fixed in `mcpServerAction` (spec/017 erratum): the session's
+directory rides along; verified on the shared server (disconnect →
+`disabled`, connect → `connected` in the session's directory, `~`
+untouched; ~3 s for an `npx -y mcp-remote` server). Smoke 50/50. The
+accidental connection in `~` was undone; `ai-elements` is now connected in
+the test workspace (runtime only, until the server restarts).
+
+Checked while at it: `ai-elements` (registry.ai-sdk.dev) is a catalog of
+two tools with no MCP App views and no resources — nothing for the chat
+to draw; connected without auth.

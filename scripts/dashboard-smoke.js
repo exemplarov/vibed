@@ -1495,6 +1495,60 @@ const check = async (name, fn) => {
     }
   });
 
+  await check("MCP connect/disconnect act in the session's directory (spec/017 erratum)", async () => {
+    // The routes are location-scoped: without one the server connects in
+    // its default location while the popup lists the session's — the row
+    // never changed, though the server had connected somewhere else.
+    const http = require("http");
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      const reply = (status, payload) => {
+        res.statusCode = status;
+        res.setHeader("content-type", "application/json");
+        res.end(payload === undefined ? "" : JSON.stringify(payload));
+      };
+      if (req.url === "/api/info") return reply(200, { version: "test" });
+      seen.push(req.url);
+      const route = /^\/api\/(?:experimental\/)?mcp\/([^/]+)\/(connect|disconnect)(\?.*)?$/.exec(req.url);
+      if (!route) return reply(404);
+      const [, name, action, query = ""] = route;
+      if (name === "ghost") return reply(404, { _tag: "NotFoundError", message: 'MCP server "ghost" is not available' });
+      if (name === "moved") return req.url.startsWith("/api/experimental/") ? reply(404) : reply(200, { data: { action, query } });
+      return reply(200, { data: { action, query, location: decodeURIComponent(query) } });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const api = () =>
+      new OpenCodeClient({ id: "c", kind: "opencode2", config: { apiBaseUrl: `http://127.0.0.1:${server.address().port}`, apiPassword: "" } });
+    try {
+      const client = api();
+      const connected = await client.mcpServerAction("ai-elements", "connect", "/Users/me/proj");
+      if (connected.data.query !== "?location%5Bdirectory%5D=%2FUsers%2Fme%2Fproj") throw new Error(`connect missed the location: ${JSON.stringify(connected)}`);
+      if (seen.at(-1) !== "/api/experimental/mcp/ai-elements/connect?location%5Bdirectory%5D=%2FUsers%2Fme%2Fproj") throw new Error(`url: ${seen.at(-1)}`);
+      const cut = await client.mcpServerAction("ai-elements", "disconnect", "/Users/me/proj");
+      if (cut.data.action !== "disconnect" || cut.data.query !== connected.data.query) throw new Error("disconnect must carry the same location");
+      // No directory (a session without one): the server's default, as before.
+      await client.mcpServerAction("ctx", "connect");
+      if (seen.at(-1) !== "/api/experimental/mcp/ctx/connect") throw new Error(`no-directory url: ${seen.at(-1)}`);
+      // A moved route falls past a bodiless 404; the server's own 404 (unknown
+      // server) is the answer.
+      const moved = api();
+      const legacy = await moved.mcpServerAction("moved", "connect", "/p");
+      if (legacy.data.action !== "connect" || moved.mcpActionPrefix !== "/api/") throw new Error(`fallback: ${JSON.stringify(legacy)} ${moved.mcpActionPrefix}`);
+      const ghost = api();
+      seen.length = 0;
+      let error = null;
+      try {
+        await ghost.mcpServerAction("ghost", "connect", "/p");
+      } catch (caught) {
+        error = caught;
+      }
+      if (!error || seen.filter((url) => /\/mcp\//.test(url)).length !== 1) throw new Error(`server 404 must not fall through: ${seen.join(", ")}`);
+      if (mcpAppErrorText(error) !== 'MCP server "ghost" is not available') throw new Error(`text: ${mcpAppErrorText(error)}`);
+    } finally {
+      server.close();
+    }
+  });
+
   fs.unlinkSync(tmp);
   if (failures) {
     console.log(`\n${failures} check(s) failed`);
