@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); } open() {} }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT };`;
+src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -75,6 +75,7 @@ const {
   hasLiveMcpApps,
   MCP_APP_INITIAL_HEIGHT,
   MCP_APP_MAX_HEIGHT,
+  OpenCode2Driver,
 } = require(tmp);
 
 function makeEl(tag, opts = {}) {
@@ -1381,6 +1382,103 @@ const check = async (name, fn) => {
     if (mcpAppErrorText(new Error("boom")) !== "boom" || mcpAppErrorText(null) !== "Request failed") throw new Error("plain errors");
     if (mcpAppErrorText({ message: '500 — {"message":"MCP server \\"charts\\" is not available"}' }) !== 'MCP server "charts" is not available') throw new Error("message-only body");
     if (MCP_APP_INITIAL_HEIGHT !== 160 || MCP_APP_MAX_HEIGHT !== 600) throw new Error("box constants");
+  });
+
+  await check("a view's own permission ask does not leave the session 'running' (spec/019)", async () => {
+    // An MCP App's tools/call asks like the model's would, but no agent
+    // loop is running: the server emits permission.asked + replied and
+    // nothing else. The badge must settle, not wait for an execution end
+    // that never comes.
+    let changes = 0;
+    const driver = new OpenCode2Driver({ emitChange: () => (changes += 1) }, { id: "c", kind: "opencode2", name: "opencode", config: {} });
+    driver.stream.connected = true; // badges read live state only while connected
+    const stub = ({ active = [], asks = [], forms = [], failActive = false, failPermissions = false } = {}) => {
+      driver.client.activeSessions = async () => {
+        if (failActive) throw new Error("down");
+        return { data: Object.fromEntries(active.map((id) => [id, { type: "running" }])) };
+      };
+      driver.client.sessionPermissions = async () => {
+        if (failPermissions) throw new Error("down");
+        return { data: asks };
+      };
+      driver.client.sessionForms = async () => ({ data: forms });
+    };
+    // applyLiveEvent fires the settle without awaiting it — let it land.
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
+    const state = (id) => driver.getLiveState(id).status;
+    const expect = (id, wanted, what) => {
+      if (state(id) !== wanted) throw new Error(`${what}: expected ${wanted}, got ${state(id)}`);
+    };
+
+    // The view's Refresh on an idle session.
+    stub({ asks: [] });
+    driver.applyLiveEvent("permission.asked", "ses_view");
+    expect("ses_view", "waiting", "the view's ask must show as waiting");
+    const before = changes;
+    driver.applyLiveEvent("permission.replied", "ses_view");
+    await settle();
+    expect("ses_view", "idle", "a view's reply must settle idle");
+    if (changes <= before) throw new Error("the settle must refresh the lists");
+
+    // The model's own ask inside a turn resumes the loop, as before.
+    driver.applyLiveEvent("session.execution.started", "ses_turn");
+    driver.applyLiveEvent("permission.asked", "ses_turn");
+    driver.applyLiveEvent("permission.replied", "ses_turn");
+    expect("ses_turn", "running", "a reply inside a turn must read running");
+    driver.applyLiveEvent("session.execution.succeeded", "ses_turn");
+    expect("ses_turn", "idle", "the turn ended");
+    // After the turn a view's call on the same session settles idle again.
+    driver.applyLiveEvent("permission.asked", "ses_turn");
+    driver.applyLiveEvent("permission.replied", "ses_turn");
+    await settle();
+    expect("ses_turn", "idle", "a view's reply after the turn must settle idle");
+
+    // Another ask still pending keeps it waiting; a pending question keeps
+    // it a question.
+    stub({ asks: [{ id: "per_2" }] });
+    driver.applyLiveEvent("permission.asked", "ses_two");
+    driver.applyLiveEvent("permission.replied", "ses_two");
+    await settle();
+    expect("ses_two", "waiting", "a second pending ask");
+    stub({ asks: [], forms: [{ id: "form_1" }] });
+    driver.applyLiveEvent("permission.asked", "ses_q");
+    driver.applyLiveEvent("permission.replied", "ses_q");
+    await settle();
+    expect("ses_q", "question", "a pending question");
+
+    // A turn whose start vibed missed (mid-turn connect): the server still
+    // reports the session active, so the reply reads as the loop resuming.
+    stub({ active: ["ses_mid"] });
+    driver.applyLiveEvent("permission.asked", "ses_mid");
+    driver.applyLiveEvent("permission.replied", "ses_mid");
+    await settle();
+    expect("ses_mid", "running", "a reply inside a missed turn");
+    driver.applyLiveEvent("session.execution.succeeded", "ses_mid");
+    expect("ses_mid", "idle", "the missed turn ended");
+
+    // Server unreachable: nothing is guessed.
+    stub({ failActive: true });
+    driver.applyLiveEvent("permission.asked", "ses_down");
+    driver.applyLiveEvent("permission.replied", "ses_down");
+    await settle();
+    expect("ses_down", "waiting", "an unreachable server keeps the last state");
+    stub({ failPermissions: true });
+    driver.applyLiveEvent("permission.asked", "ses_down2");
+    driver.applyLiveEvent("permission.replied", "ses_down2");
+    await settle();
+    expect("ses_down2", "waiting", "an unanswered permissions probe keeps the last state");
+
+    // Reconnect seeds what is executing from the server.
+    stub({ active: ["ses_sync"] });
+    await driver.syncActiveSessions();
+    expect("ses_sync", "running", "an active session reads running after sync");
+    driver.applyLiveEvent("permission.asked", "ses_sync");
+    driver.applyLiveEvent("permission.replied", "ses_sync");
+    expect("ses_sync", "running", "a reply inside a synced turn");
+    stub({ active: [] });
+    await driver.syncActiveSessions();
+    expect("ses_sync", "idle", "sync demotes a finished session");
+    driver.dispose();
   });
 
   fs.unlinkSync(tmp);

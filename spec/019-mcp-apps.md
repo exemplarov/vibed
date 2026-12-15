@@ -143,6 +143,30 @@ them.
   `ui/resource-teardown` before the frame goes. A frame whose element left
   the view tears itself down on its next message.
 
+### G. Session state after a view's own ask
+
+Found in the manual check: two finished sessions kept showing **running**.
+A view's `tools/call` (and a non-`ui://` resource read) asks permission
+like the model's call — the banner is how it is approved — but no agent
+loop is involved. The server emits exactly `permission.asked`
+(`metadata.app: true`) and `permission.replied` for it, and nothing else
+(`/api/session/active` stays empty; verified on an isolated v2.5.1). The
+driver read every reply as "the loop resumes → running", and only a stream
+reconnect corrected it.
+
+- The driver tracks `executing` (the sessions with an execution in
+  flight): set by `session.execution.started`, cleared by its terminal
+  events, and seeded from `/api/session/active` on every sync (a client
+  that connected mid-turn never saw those starts).
+- On a reply with an execution in flight the state is `running`, as
+  before. Otherwise `settleAfterReply` asks the server: a session it still
+  reports active is running (a start that was missed); else an ask still
+  pending keeps `waiting`, a pending question `question`, otherwise the
+  session is idle again. An unanswered probe keeps what is shown; a state
+  that moved on meanwhile is left alone.
+- The ask itself still shows `waiting` — the dashboard's "Needs approval"
+  is how the user finds the banner.
+
 ## Non-goals / deferred
 
 - `ui/message` → composer prefill; `ui/update-model-context`.
@@ -164,6 +188,10 @@ them.
   not found, foreign messages ignored, teardown).
 - `mcpAppPartKept` decides the in-place patch: same app payload keeps a
   live part, a changed one does not, unchanged stored parts are kept.
+- The driver's live state through a view's own ask (§G): asked → waiting,
+  replied → idle on an idle session; `running` inside a turn and after a
+  missed start; a second pending ask stays `waiting`, a pending question
+  `question`; unreachable probes change nothing; sync seeds `executing`.
 - Against real servers (see the report): isolated v2.5.1 instances with
   `scripts/mcp-app-probe.js` — a dependency-free MCP server with a view
   (the view is `scripts/mcp-app-probe.view.html`, read afresh on every

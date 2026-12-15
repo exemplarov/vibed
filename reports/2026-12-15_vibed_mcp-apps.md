@@ -110,3 +110,24 @@ light, sorted, narrow with negatives (screenshots), and the sandboxed path
 
 Installed for the check with `~/vaults/sync-plugins.sh -p vibed loomp-os`
 (`main @ e1025c2`, byte-identical to the dev tree).
+
+## Addendum — finished sessions stuck on "running" after a view's call
+
+Reported after the check: two finished test sessions kept showing
+**running** with nothing processing. Not the server: both had `time_idle`
+set, every assistant message completed, an `idle` row last, and
+`/api/session/active` did not list them. The cause was vibed's live-state
+bookkeeping. A view's `tools/call` asks permission like the model's call,
+and the server emits exactly `permission.asked` (`metadata.app: true`) and
+`permission.replied` for it — nothing else, no `session.execution.*`
+(verified on an isolated v2.5.1). The driver read every reply as "the agent
+loop resumes → running", and only a stream reconnect corrected it.
+
+Fixed in `OpenCode2Driver` (spec/019 §G): sessions with an execution in
+flight are tracked (`executing`, seeded from `/api/session/active` on
+sync); a reply with one reads `running` as before; without one the state is
+settled from the server — still active → running (a start that was
+missed), a pending ask → waiting, a pending question → question, else
+idle. Regression check in the smoke test drives the real driver through
+the exact event sequence (48/48). The ask itself still shows "Needs
+approval", which is how the banner is found.

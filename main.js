@@ -2940,6 +2940,10 @@ class OpenCode2Driver extends ConnectorDriver {
     this.client = new OpenCodeClient(connector);
     // sessionID -> { status, at } live states from this server's stream.
     this.liveStates = new Map();
+    // Sessions with an execution in flight — the agent loop that resumes
+    // after a permission reply. An MCP App's own call asks without one
+    // (spec/019), so the reply must not read as "the loop resumed".
+    this.executing = new Set();
     // Blocked-descendant surfacing (spec/011): probes of the active set.
     this.blockedAsks = new Map(); // sessionID -> pending permission requests
     this.blockedQuestions = new Set(); // sessionIDs with pending question forms
@@ -2958,6 +2962,7 @@ class OpenCode2Driver extends ConnectorDriver {
   dispose() {
     this.stop();
     this.liveStates.clear();
+    this.executing.clear();
   }
 
   restartConnection() {
@@ -3004,6 +3009,7 @@ class OpenCode2Driver extends ConnectorDriver {
   onServerDisposed() {
     this.client.invalidate();
     this.liveStates.clear();
+    this.executing.clear();
     this.stream.reconnectSoon(1000);
   }
 
@@ -3011,16 +3017,22 @@ class OpenCode2Driver extends ConnectorDriver {
     if (!sessionId) return;
     switch (type) {
       case "session.execution.started":
+        this.executing.add(sessionId);
+        this.setLiveState(sessionId, "running");
+        break;
       case "session.step.started":
         this.setLiveState(sessionId, "running");
         break;
       case "session.execution.succeeded":
+        this.executing.delete(sessionId);
         this.setLiveState(sessionId, "idle");
         break;
       case "session.execution.interrupted":
+        this.executing.delete(sessionId);
         this.setLiveState(sessionId, "interrupted");
         break;
       case "session.execution.failed":
+        this.executing.delete(sessionId);
         this.setLiveState(sessionId, "error");
         break;
       case "permission.asked":
@@ -3034,11 +3046,57 @@ class OpenCode2Driver extends ConnectorDriver {
       case "form.cancelled":
         // The agent loop resumes after a reply (answers continue the tool,
         // rejection fails it) — running until the execution result lands.
-        this.setLiveState(sessionId, "running");
+        // But a view's own call asks too (an MCP App's tools/call, or a
+        // resource read it makes; spec/019) and no loop is running then:
+        // the reply ends it, so the state is settled from the server.
+        if (this.executing.has(sessionId)) this.setLiveState(sessionId, "running");
+        else this.settleAfterReply(sessionId);
         break;
       default:
         break;
     }
+  }
+
+  // A reply landed with no execution known to be in flight. First the
+  // server's word: a session it still reports active is running (its start
+  // was missed, e.g. a mid-turn connect). Otherwise this was a view's own
+  // call — an ask still pending keeps the session "waiting", a pending
+  // question "question", else it is idle again. An unanswered probe, or a
+  // state that moved on meanwhile, keeps what is shown.
+  async settleAfterReply(sessionId) {
+    let active = false;
+    try {
+      const running = await this.client.activeSessions();
+      active = Boolean(running?.data && Object.prototype.hasOwnProperty.call(running.data, sessionId));
+    } catch {
+      return;
+    }
+    if (active) {
+      this.executing.add(sessionId);
+      this.setLiveState(sessionId, "running");
+      this.plugin.emitChange();
+      return;
+    }
+    let asks = 0;
+    let forms = 0;
+    try {
+      const permissions = await this.client.sessionPermissions(sessionId);
+      asks = Array.isArray(permissions?.data) ? permissions.data.length : 0;
+    } catch {
+      return;
+    }
+    try {
+      const pending = await this.client.sessionForms(sessionId);
+      forms = Array.isArray(pending?.data) ? pending.data.length : 0;
+    } catch {
+      // servers without the form API have no question forms
+    }
+    if (!this.stream.connected) return;
+    const current = this.liveStates.get(sessionId)?.status;
+    if (current !== "waiting" && current !== "question") return;
+    const next = asks > 0 ? "waiting" : forms > 0 ? "question" : "idle";
+    this.setLiveState(sessionId, next);
+    if (next !== current) this.plugin.emitChange();
   }
 
   setLiveState(sessionId, status) {
@@ -3061,6 +3119,9 @@ class OpenCode2Driver extends ConnectorDriver {
     try {
       const response = await this.client.activeSessions();
       const active = new Set(Object.keys(response?.data || {}));
+      // The server's word on what is executing: a client that connected
+      // mid-turn never saw those sessions' execution.started.
+      this.executing = new Set(active);
       for (const [sessionId, state] of this.liveStates) {
         if (state.status === "running" && !active.has(sessionId)) {
           this.liveStates.set(sessionId, { status: "idle", at: Date.now() });
