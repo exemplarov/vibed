@@ -82,3 +82,31 @@ the frame (a loopback server); deferred until a real view needs it.
 - Deferred in the spec: `ui/message` → composer prefill; a dedicated frame
   origin; fullscreen/PiP, `ui/download-file`, resource permissions.
 - Spec/017's form-route item is still open.
+- Found while building the test widget, not changed: (1) the block DSL has
+  no multi-line object list item — `permissions:` rules written as
+  `- action: x` with indented lines beneath silently misparse (the lines
+  leak out of the list); inline JSON items work. (2) *Copy as vibed block*
+  on a dashboard drops the session-config keys (`opencode:`, `skills`, …),
+  contrary to the README's "serializes the block's config".
+
+## Addendum — manual check in Obsidian (same day)
+
+Tested by Roman in the loomp-os vault against the throwaway workspace
+`tmp/mcp-app-probe/` (project config turns the flag on for that directory
+only — verified on an isolated server — and connects the probe): the view
+rendered under the call (`host vibed/0.23.1 · theme dark`), drew the call's
+result, and **Refresh** round-tripped into the server through the approval
+banner. In other words the whole path — frame, bridge, permissions — works
+in Obsidian.
+
+One finding, on the fixture: despite its name the probe's view only listed
+the points — no chart. Replaced with a real SVG bar chart
+(`scripts/mcp-app-probe.view.html`, read afresh on every resources/read —
+edit, reload the frame, no server restart), with Sort (local), Refresh, a
+`ui/open-link` link, host theme + style variables applied, negative bars,
+and a ResizeObserver reporting the view's size. Verified in Chromium: dark,
+light, sorted, narrow with negatives (screenshots), and the sandboxed path
+12/12 (initialize, result drawn, box 160 → ~355px, policy).
+
+Installed for the check with `~/vaults/sync-plugins.sh -p vibed loomp-os`
+(`main @ e1025c2`, byte-identical to the dev tree).

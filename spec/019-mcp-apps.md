@@ -165,6 +165,7 @@ them.
 - `mcpAppPartKept` decides the in-place patch: same app payload keeps a
   live part, a changed one does not, unchanged stored parts are kept.
 - Against real servers (see the report): isolated v2.5.1 instances with
-  `scripts/mcp-app-probe.js` — a dependency-free MCP server with a view,
-  kept for the manual check in Obsidian.
+  `scripts/mcp-app-probe.js` — a dependency-free MCP server with a view
+  (the view is `scripts/mcp-app-probe.view.html`, read afresh on every
+  resources/read), kept for the manual check in Obsidian.
 - Manual (needs Obsidian + a server with `mcp_apps` on): see the report.

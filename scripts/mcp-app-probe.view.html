@@ -1,0 +1,229 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Probe chart</title>
+  <style>
+    /* Follows the host: its style variables when it sends them, else the
+       color scheme of the embedding frame. */
+    :root {
+      color-scheme: light dark;
+      --bg: var(--color-background-primary, light-dark(#ffffff, #1e1e1e));
+      --fg: var(--color-text-primary, light-dark(#1f2328, #e6e6e6));
+      --muted: var(--color-text-tertiary, light-dark(#6e7781, #8b949e));
+      --line: var(--color-border-primary, light-dark(#d0d7de, #3d444d));
+      --accent: var(--color-text-info, light-dark(#0969da, #58a6ff));
+      --sans: var(--font-sans, system-ui, sans-serif);
+      --radius: var(--border-radius-md, 8px);
+    }
+    body {
+      font-family: var(--sans); font-size: 14px; line-height: 1.45; margin: 0;
+      color: var(--fg); background: var(--bg);
+    }
+    .card { padding: 12px 14px 10px; }
+    header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+    h4 { margin: 0; font-size: 15px; font-weight: 600; }
+    .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .actions { display: flex; gap: 6px; flex-shrink: 0; }
+    button {
+      font: inherit; font-size: 12.5px; padding: 3px 10px; border-radius: var(--radius);
+      border: 1px solid var(--line); color: var(--fg); background: transparent; cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+    button.primary:hover { filter: brightness(1.1); }
+    svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.7; }
+    .axis { stroke: var(--muted); stroke-width: 1; }
+    .tick, .xlabel { fill: var(--muted); font-size: 11px; font-family: var(--sans); }
+    .value { fill: var(--fg); font-size: 11px; font-weight: 600; font-family: var(--sans); }
+    .bar { fill: var(--accent); transform-box: fill-box; animation: grow 0.5s ease-out both; }
+    .bar.pos { transform-origin: 50% 100%; }
+    .bar.neg { transform-origin: 50% 0%; opacity: 0.75; }
+    .bar:hover { filter: brightness(1.18); }
+    @keyframes grow { from { transform: scaleY(0); } }
+    footer { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+    a { color: var(--accent); text-decoration: none; cursor: pointer; }
+    a:hover { text-decoration: underline; }
+    .empty { color: var(--muted); padding: 28px 0; text-align: center; border: 1px dashed var(--line); border-radius: var(--radius); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <header>
+      <div>
+        <h4 id="title">Probe chart</h4>
+        <div class="sub" id="sub">waiting for the call's result…</div>
+      </div>
+      <div class="actions">
+        <button id="sort" type="button" disabled>Sort</button>
+        <button id="refresh" type="button" class="primary">Refresh</button>
+      </div>
+    </header>
+    <div id="chart"><div class="empty">No data yet</div></div>
+    <footer>
+      <span id="meta"></span>
+      <span><a id="about">what is this view?</a></span>
+    </footer>
+  </div>
+  <script>
+    // An MCP App view without the SDK: JSON-RPC over postMessage to the host
+    // (the spec's no-SDK example), plus a plain SVG bar chart.
+    let nextId = 1;
+    const pending = new Map();
+    const request = (method, params) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject });
+        window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+      });
+    const notify = (method, params) => window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+    const log = (data) => notify("notifications/message", { level: "info", logger: "probe-chart", data });
+    const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    // ---- chart -----------------------------------------------------------------
+    let data = { points: [], labels: [] };
+    let sortDir = 0; // 0 = as sent, 1 = ascending, -1 = descending
+
+    const fmt = (value) => (Number.isInteger(value) ? String(value) : String(+value.toFixed(2)));
+    const niceStep = (raw) => {
+      const power = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+      const unit = raw / power;
+      return (unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 5 ? 5 : 10) * power;
+    };
+
+    function chartSvg(points, labels, width) {
+      const height = 220;
+      const pad = { top: 22, right: 12, bottom: 28, left: 46 };
+      const plotW = Math.max(60, width - pad.left - pad.right);
+      const plotH = height - pad.top - pad.bottom;
+      let min = Math.min(0, ...points);
+      let max = Math.max(0, ...points);
+      if (max === min) max = min + 1;
+      const step = niceStep((max - min) / 4);
+      min = Math.floor(min / step) * step;
+      max = Math.ceil(max / step) * step;
+      const y = (value) => pad.top + ((max - value) / (max - min || 1)) * plotH;
+      const slot = plotW / points.length;
+      const barW = Math.max(6, Math.min(64, slot * 0.62));
+      const ticks = [];
+      for (let tick = min; tick <= max + step / 2; tick += step) ticks.push(+tick.toFixed(6));
+      const parts = [];
+      for (const tick of ticks) {
+        const at = y(tick);
+        parts.push(`<line class="grid" x1="${pad.left}" x2="${pad.left + plotW}" y1="${at}" y2="${at}"/>`);
+        parts.push(`<text class="tick" x="${pad.left - 8}" y="${at + 4}" text-anchor="end">${fmt(tick)}</text>`);
+      }
+      parts.push(`<line class="axis" x1="${pad.left}" x2="${pad.left + plotW}" y1="${y(0)}" y2="${y(0)}"/>`);
+      points.forEach((value, index) => {
+        const x = pad.left + slot * index + (slot - barW) / 2;
+        const top = value >= 0 ? y(value) : y(0);
+        const barHeight = Math.max(1, Math.abs(y(0) - y(value)));
+        const label = labels[index] ?? String(index + 1);
+        parts.push(`<rect class="bar ${value >= 0 ? "pos" : "neg"}" x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${barHeight.toFixed(1)}" rx="4"><title>${esc(label)}: ${fmt(value)}</title></rect>`);
+        const center = x + barW / 2;
+        parts.push(`<text class="value" x="${center.toFixed(1)}" y="${(value >= 0 ? top - 6 : top + barHeight + 13).toFixed(1)}" text-anchor="middle">${fmt(value)}</text>`);
+        parts.push(`<text class="xlabel" x="${center.toFixed(1)}" y="${height - 8}" text-anchor="middle">${esc(label)}</text>`);
+      });
+      return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Bar chart of ${points.length} points">${parts.join("")}</svg>`;
+    }
+
+    function draw() {
+      const box = document.getElementById("chart");
+      let points = data.points.slice();
+      let labels = data.labels.slice();
+      if (sortDir) {
+        const order = points.map((_, index) => index).sort((a, b) => (points[a] - points[b]) * sortDir);
+        points = order.map((index) => points[index]);
+        labels = order.map((index) => labels[index]);
+      }
+      if (!points.length) {
+        box.innerHTML = '<div class="empty">No data yet</div>';
+      } else {
+        box.innerHTML = chartSvg(points, labels, Math.max(280, box.clientWidth || 320));
+      }
+      const title = data.title || "Probe chart";
+      document.getElementById("title").textContent = title;
+      document.getElementById("sub").textContent = points.length
+        ? `${points.length} points · from the \u201C${esc(data.source)}\u201D result${sortDir ? (sortDir > 0 ? " · sorted ↑" : " · sorted ↓") : ""}`
+        : "waiting for the call's result…";
+      document.getElementById("sort").disabled = points.length < 2;
+      log({ event: "draw", bars: points.length, source: data.source, height: document.documentElement.scrollHeight });
+    }
+
+    // ---- host styles -------------------------------------------------------------
+    function applyContext(context) {
+      const variables = (context.styles && context.styles.variables) || {};
+      for (const [name, value] of Object.entries(variables)) {
+        if (typeof value === "string") document.documentElement.style.setProperty(name, value);
+      }
+      if (context.theme) document.documentElement.style.colorScheme = context.theme;
+      document.documentElement.dataset.theme = context.theme || "";
+    }
+
+    // ---- protocol ----------------------------------------------------------------
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.id !== undefined && pending.has(message.id)) {
+        const entry = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) entry.reject(message.error);
+        else entry.resolve(message.result);
+        return;
+      }
+      if (message.method === "ui/notifications/tool-result") {
+        const content = (message.params && message.params.structuredContent) || {};
+        data = { points: content.points || [], labels: content.labels || [], title: content.title, source: "chart" };
+        sortDir = 0;
+        draw();
+      }
+      if (message.method === "ui/notifications/host-context-changed") applyContext(message.params || {});
+    });
+
+    (async () => {
+      const init = await request("ui/initialize", {
+        appInfo: { name: "probe-chart", version: "1.0.0" },
+        appCapabilities: {},
+        protocolVersion: "2026-01-26",
+      });
+      applyContext(init.hostContext || {});
+      document.getElementById("meta").textContent = `host ${init.hostInfo.name}/${init.hostInfo.version} · theme ${init.hostContext.theme}`;
+      notify("ui/notifications/initialized", {});
+
+      document.getElementById("refresh").onclick = async () => {
+        try {
+          const result = await request("tools/call", { name: "refresh", arguments: {} });
+          const content = result.structuredContent || {};
+          data = { points: content.points || [], labels: content.labels || [], title: content.title, source: "refresh" };
+          sortDir = 0;
+          draw();
+        } catch (error) {
+          document.getElementById("sub").textContent = `refresh failed: ${error.message}`;
+        }
+      };
+      document.getElementById("sort").onclick = () => {
+        sortDir = sortDir === 1 ? -1 : 1;
+        draw();
+      };
+      document.getElementById("about").onclick = () =>
+        request("ui/open-link", { url: "https://github.com/modelcontextprotocol/ext-apps" }).catch((error) => {
+          document.getElementById("meta").textContent = `link not opened: ${error.message}`;
+        });
+
+      // The view's size is the host's business: report it as it changes.
+      new ResizeObserver(() => {
+        notify("ui/notifications/size-changed", {
+          width: document.documentElement.scrollWidth,
+          height: document.documentElement.scrollHeight,
+        });
+      }).observe(document.documentElement);
+      // A wider or narrower box re-lays the chart out.
+      new ResizeObserver(() => {
+        if (data.points.length) draw();
+      }).observe(document.getElementById("chart"));
+      draw();
+    })();
+  </script>
+</body>
+</html>
