@@ -90,7 +90,7 @@ config key the actions use). Otherwise the row is unchanged.
   API), not config. One hint was wrong: `references` is a named map
   (`{"docs": "../docs"}`), not a list — the autocomplete detail now says so.
 
-## Erratum (2026-12-15, after 0.24.0) — the actions were location-less
+## Erratum (2026-12-15, after 0.24.0 — shipped in 0.24.1) — the actions were location-less
 
 The popup's Connect/Disconnect called `POST …/mcp/{server}/{action}`
 without `location[directory]`, while the list above the buttons is the
