@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); } open() {} }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver };`;
+src += `\nmodule.exports = { SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -27,6 +27,7 @@ const {
   parseBlockConfig,
   extractSnippetSessionConfig,
   normalizeModelRef,
+  resolveDefaultModelRef,
   deepMerge,
   deepEqual,
   mergeConfigChain,
@@ -638,6 +639,39 @@ const check = async (name, fn) => {
     const obj = normalizeModelRef({ providerID: "zai", model: "glm-5.3" });
     if (!obj || obj.id !== "glm-5.3") throw new Error("object ref");
     if (normalizeModelRef("not-a-ref") !== null) throw new Error("garbage should be null");
+  });
+
+  check("resolveDefaultModelRef: config model outranks last-used; unlisted entries are skipped", () => {
+    const models = [
+      { providerID: "zai-coding-plan", id: "glm-5.4", variants: [{ id: "low" }, { id: "high" }, { id: "max" }] },
+      { providerID: "lmstudio", id: "qwen4-35b-a3b-uncensored", variants: [] },
+      { providerID: "agw", id: "glm-5.4", variants: [{ id: "high" }] },
+    ];
+    const chain = [{ type: "document", path: "~/.config/opencode/opencode.json", info: { model: { providerID: "zai-coding-plan", model: "glm-5.4" } } }];
+    const state = {
+      // The stale entry the TUI wrote last — what vibed used to show as Default.
+      recent: [{ providerID: "lmstudio", modelID: "qwen4-35b-a3b-uncensored" }, { providerID: "agw", modelID: "glm-5.4" }],
+      variants: { "zai-coding-plan/glm-5.4": "default", "agw/glm-5.4": "high" },
+    };
+    const json = (value) => JSON.stringify(value);
+    // Config set → GLM wins over the last-used qwen; a variant the model does not offer is dropped.
+    const fromConfig = resolveDefaultModelRef({ chain, serverDefault: models[0], models, state });
+    if (json(fromConfig) !== json({ id: "glm-5.4", providerID: "zai-coding-plan" })) throw new Error(`config: ${json(fromConfig)}`);
+    // No config → last used wins: the first entry still listed, with its persisted variant.
+    const fromRecent = resolveDefaultModelRef({
+      chain: [],
+      serverDefault: models[0],
+      models,
+      state: { ...state, recent: [{ providerID: "gone", modelID: "x" }, { providerID: "agw", modelID: "glm-5.4" }] },
+    });
+    if (json(fromRecent) !== json({ id: "glm-5.4", providerID: "agw", variant: "high" })) throw new Error(`recent: ${json(fromRecent)}`);
+    // A config model that is not listed is skipped, as the TUI does.
+    const unlisted = resolveDefaultModelRef({ chain: [{ type: "document", info: { model: "nope/missing" } }], serverDefault: null, models, state });
+    if (json(unlisted) !== json({ id: "qwen4-35b-a3b-uncensored", providerID: "lmstudio" })) throw new Error(`unlisted: ${json(unlisted)}`);
+    // Neither config nor TUI state → the server's default; nothing at all → null.
+    const fromServer = resolveDefaultModelRef({ chain: [], serverDefault: { id: "glm-5.4", providerID: "zai-coding-plan" }, models, state: null });
+    if (json(fromServer) !== json({ id: "glm-5.4", providerID: "zai-coding-plan" })) throw new Error(`server: ${json(fromServer)}`);
+    if (resolveDefaultModelRef({}) !== null) throw new Error("empty inputs must give null");
   });
 
   check("expandHomePath expands ~ and ~/, leaves the rest", () => {

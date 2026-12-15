@@ -126,3 +126,48 @@ vibed dropped everything but text.
   images would decode every bitmap on load); only the live streaming tail
   auto-expands its Output details.
 - Styles: `.oc-tool-file` chip + img sizing in styles.css.
+
+## 6. Default model: config outranks last-used (v2.5 TUI parity)
+
+Status: implemented (v0.24.2)
+
+Symptom (2026-12-15): the composer's model menu offered *Default —
+qwen4-35b-a3b-uncensored* while the TUI started sessions on GLM-5.4, the
+model set in `~/.config/opencode/opencode.json`. Worse than a label: the
+Default option's value is what `POST /api/session` sends as `model`, so
+every vibed session was pinned to the stale entry.
+
+Cause: vibed resolved *last-used first* — `recent[0]` of the TUI's
+`~/.local/state/opencode/model.json`, then the server's default — an order
+copied from the v2.2 TUI. The v2.5 TUI (read from the shipped v2.5.1
+binary) resolves a new session's model as: remembered per location+agent
+(in-memory, TUI-only) → the current agent's `model` → the config `model`
+(the location's config chain; the last document that sets it wins) →
+`recent[]` (the first entry still in the location's model list) → the
+first listed model. The server (`/api/model/default`, "the model used when
+a session has no explicit model selection") resolves config → the last
+updated session's model in the location → first available, and applies the
+session's agent `model` at session time.
+
+- `resolveDefaultModelRef({chain, serverDefault, models, state})` — pure,
+  the TUI's order: config model → first *listed* `recent` entry → server
+  default. Candidates missing from `/api/model` are skipped like the TUI
+  does (a switched-off provider no longer wins). The variant is the one
+  last picked for the model (TUI state), else the config's, kept only while
+  the model offers it — the TUI's rule, previously unvalidated.
+- `resolveDefaultModel(directory, driver, models)` fetches the config
+  chain and the server default in parallel with the model list the picker
+  already requests; `loadModels` shares that one request. Older servers
+  without `/api/config` degrade to last-used → server default.
+- `readModelSelectionState()` returns the raw `recent`/`variant` state;
+  the TUI's `recent` is only written when a model is picked explicitly, so
+  `recent[0]` can sit untouched for days while the config says otherwise.
+- Smoke test covers the scenario (config GLM vs stale `recent[0]` qwen →
+  GLM; no config → last-used; unlisted entries skipped; nothing → null).
+- README "Model selector" bullet updated.
+
+Known gap, unchanged: the Default option still sends an explicit `model`
+at creation, so an agent's own `model` is overridden when Default is
+selected with that agent — the TUI would use the agent's model. Fix is to
+send no model for Default (the server applies agent → config itself) and
+pin only the TUI-state `recent` case; left for a follow-up.

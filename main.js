@@ -1879,6 +1879,46 @@ function mergeConfigChain(entries) {
   return effective;
 }
 
+// The OpenCode TUI (v2.5) picks a new session's default model client side,
+// in this order: the config `model` (the location's config chain — the last
+// document that sets it wins) → the last-used model from its state file
+// (~/.local/state/opencode/model.json: `recent`, newest first — the first
+// entry still listed) → the first listed model. Earlier TUIs put last-used
+// first and vibed copied that, so a stale `recent[0]` outranked the config.
+// Each candidate must be in the location's model list, as the TUI skips
+// models it cannot find. The server's /api/model/default ("the model used
+// when a session has no explicit model selection") stands in for the last
+// step. The variant is the one last picked for the model (TUI state), else
+// the config's, kept only while the model offers it — the TUI's rule.
+function resolveDefaultModelRef({ chain = null, serverDefault = null, models = null, state = null } = {}) {
+  const list = Array.isArray(models) ? models : null;
+  const find = (ref) =>
+    ref ? list?.find((m) => m?.id === ref.id && m?.providerID === ref.providerID && m.enabled !== false) : undefined;
+  // Without a model list nothing can be checked — candidates pass as-is.
+  const listed = (ref) => !!ref && (!list || !!find(ref));
+  const persisted = isPlainObject(state?.variants) ? state.variants : {};
+  const withVariant = (ref, variant) => {
+    const picked = persisted[`${ref.providerID}/${ref.id}`] ?? variant;
+    const offered = picked && (!list || (find(ref)?.variants || []).some((v) => v?.id === picked));
+    return { id: ref.id, providerID: ref.providerID, ...(offered ? { variant: String(picked) } : {}) };
+  };
+  // 1. Config `model` — the last chain document that sets it (string or object form).
+  let configModel;
+  for (const entry of Array.isArray(chain) ? chain : []) {
+    if (entry?.type === "document" && isPlainObject(entry.info) && entry.info.model !== undefined) configModel = entry.info.model;
+  }
+  const configRef = normalizeModelRef(configModel);
+  if (listed(configRef)) return withVariant(configRef, configRef.variant);
+  // 2. Last used — the first `recent` entry that is still listed.
+  for (const recent of Array.isArray(state?.recent) ? state.recent : []) {
+    const ref = normalizeModelRef({ providerID: recent?.providerID, model: recent?.modelID });
+    if (listed(ref)) return withVariant(ref);
+  }
+  // 3. The server's default for the location (its own config → fallbacks).
+  const fallback = normalizeModelRef(serverDefault);
+  return fallback ? withVariant(fallback) : null;
+}
+
 // Dot-path helpers over plain objects (config keys never contain dots).
 function getPath(object, dotted) {
   let current = object;
@@ -8420,19 +8460,22 @@ class SessionChatView extends ItemView {
     }
   }
 
-  // Populates the model dropdown: a Default entry resolved exactly like the
-  // OpenCode TUI (last-used model + persisted variant from its state file,
-  // falling back to the server's location-aware default), then every
-  // available model grouped by provider, variants expanded inline.
+  // Populates the model dropdown: a Default entry resolved in the OpenCode
+  // TUI's order (config model → last-used model with its persisted variant →
+  // the server's location-aware default; see resolveDefaultModelRef), then
+  // every available model grouped by provider, variants expanded inline.
   async loadModels() {
     if (!this.modelSelect || !this.driverCapabilities().models) return;
     const directory = this.session?.location?.directory || this.draftDirectory;
     let models = [];
     let defaultRef = null;
     try {
+      // The list feeds both the options and the default's availability
+      // check, so it is requested once and shared.
+      const listPromise = this.driver.client.models(directory);
       const [listResponse, resolvedDefault] = await Promise.all([
-        this.driver.client.models(directory),
-        this.plugin.resolveDefaultModel(directory, this.driver),
+        listPromise,
+        this.plugin.resolveDefaultModel(directory, this.driver, listPromise),
       ]);
       models = Array.isArray(listResponse?.data) ? listResponse.data : [];
       defaultRef = resolvedDefault;
@@ -13140,43 +13183,36 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     }, 400);
   }
 
-  // The OpenCode TUI keeps its default model client-side: the most recently
-  // used model (plus its persisted variant) from ~/.local/state/opencode/
-  // model.json. The server's /api/model/default only knows the config
-  // default, so replicate the TUI resolution order for parity.
+  // The OpenCode TUI keeps its model selection client-side in
+  // ~/.local/state/opencode/model.json: `recent` (last-used models, newest
+  // first) and `variant` (the variant last picked per provider/model). Null
+  // when the file is missing or unreadable.
   readModelSelectionState() {
     const parsed = readJsonFile(path.join(xdgPath("XDG_STATE_HOME", ".local/state"), "model.json"));
-    if (!parsed || !Array.isArray(parsed.recent) || !parsed.recent.length) return null;
-    const recent = parsed.recent[0];
-    if (!recent || !recent.providerID || !recent.modelID) return null;
-    const variants = parsed.variant && typeof parsed.variant === "object" ? parsed.variant : {};
-    const variant = variants[`${recent.providerID}/${recent.modelID}`];
-    const ref = { id: recent.modelID, providerID: recent.providerID };
-    if (variant) ref.variant = String(variant);
-    return ref;
+    if (!isPlainObject(parsed)) return null;
+    return {
+      recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+      variants: isPlainObject(parsed.variant) ? parsed.variant : {},
+    };
   }
 
-  // Default model for a directory, matching OpenCode's own resolution:
-  // last-used model (TUI state) → server default for that location.
-  async resolveDefaultModel(directory, driver = null) {
-    const fromState = this.readModelSelectionState();
-    if (fromState) return fromState;
+  // Default model for a directory, in the OpenCode TUI's own order (v2.5):
+  // config `model` → last-used model (TUI state) → the server's default for
+  // that location — see resolveDefaultModelRef. `models` is the location's
+  // model list, or a promise of it: candidates missing from it are skipped.
+  async resolveDefaultModel(directory, driver = null, models = null) {
     const client =
       (driver instanceof OpenCode2Driver ? driver.client : null) ||
       (this.registry.defaultConnector()?.driver instanceof OpenCode2Driver
         ? this.registry.defaultConnector().driver.client
         : null);
     if (!client) return null;
-    try {
-      const response = await client.defaultModel(directory);
-      const model = response?.data;
-      if (model?.id && model?.providerID) {
-        return { id: model.id, providerID: model.providerID, ...(model.variant ? { variant: model.variant } : {}) };
-      }
-    } catch {
-      // fall through
-    }
-    return null;
+    const [chain, response, list] = await Promise.all([
+      client.configChain(directory).catch(() => null),
+      client.defaultModel(directory).catch(() => null),
+      Promise.resolve(models).catch(() => null),
+    ]);
+    return resolveDefaultModelRef({ chain, serverDefault: response?.data, models: list, state: this.readModelSelectionState() });
   }
 
 
