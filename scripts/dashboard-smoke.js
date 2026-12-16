@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, Component = class { registerEvent() {} registerDomEvent() {} register() {} load() {} unload() {} }, MarkdownRenderChild = class {}, MarkdownRenderer = class { static render() { return Promise.resolve(); } }, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); this.opened = false; this.closed = false; this.contentEl = globalThis.__smokeEl("div"); this.modalEl = globalThis.__smokeEl("div"); this.titleEl = globalThis.__smokeEl("div"); } open(){ this.opened = true; return this; } close(){ if (this.closed) return; this.closed = true; return this.onClose ? this.onClose() : undefined; } setTitle(t){ this.titleEl.setText(t); return this; } }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, copyableMessageText, copyableResponseText, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey };`;
+src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, copyableMessageText, copyableResponseText, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey, formatDuration, stateSinceMs, oldestActiveSince, stateBadge, isMissingColumnError };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -83,6 +83,11 @@ const {
   MCP_APP_MAX_HEIGHT,
   OpenCode2Driver,
   composerStashKey,
+  formatDuration,
+  stateSinceMs,
+  oldestActiveSince,
+  stateBadge,
+  isMissingColumnError,
 } = require(tmp);
 
 function makeEl(tag, opts = {}) {
@@ -2021,6 +2026,424 @@ const check = async (name, fn) => {
     await driver.syncActiveSessions();
     expect("ses_sync", "idle", "sync demotes a finished session");
     driver.dispose();
+  });
+
+  // ----- state badges say how long (spec/022) --------------------------------
+
+  const MINUTE = 60 * 1000;
+  const T0 = 1_700_000_000_000;
+  const localDate = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  // Runs `fn` with the wall clock pinned, so a duration can advance between
+  // two calls without waiting for it.
+  const at = (now, fn) => {
+    const real = Date.now;
+    Date.now = () => now;
+    try {
+      return fn();
+    } finally {
+      Date.now = real;
+    }
+  };
+
+  check("formatDuration: the largest unit that fits, weeks keep their days (spec/022)", () => {
+    const s = 1000, m = 60 * s, h = 60 * m, d = 24 * h, w = 7 * d;
+    const cases = [
+      [0, "0s"], [999, "0s"], [44 * s, "44s"], [59 * s, "59s"], [59.9 * s, "59s"],
+      [60 * s, "1m"], [59 * m, "59m"], [60 * m, "1h"], [23 * h, "23h"], [23.9 * h, "23h"],
+      [24 * h, "1d"], [6 * d, "6d"], [7 * d, "1w"], [8 * d, "1w1d"], [9 * d, "1w2d"],
+      [13 * d, "1w6d"], [14 * d, "2w"], [30 * d, "4w2d"],
+      // Not a positive span — never a negative or NaN label.
+      [-5 * m, "0s"], [NaN, "0s"], [undefined, "0s"], ["120000", "2m"],
+    ];
+    for (const [ms, want] of cases) {
+      const got = formatDuration(ms);
+      if (got !== want) throw new Error(`${ms} → ${got}, expected ${want}`);
+    }
+  });
+
+  check("stateSinceMs: each state counts from its own stamp (spec/022)", () => {
+    const expectSince = (row, want, what) => {
+      const got = stateSinceMs(row);
+      if (got !== want) throw new Error(`${what}: ${got}, expected ${want}`);
+    };
+    const base = { time_busy: T0 + 10 * MINUTE, time_idle: T0, time_updated: T0 + 5 * MINUTE };
+    // Running: the turn's start. Blocked: the same open turn.
+    expectSince({ ...base, state: "running" }, base.time_busy, "running");
+    expectSince({ ...base, state: "waiting" }, base.time_busy, "waiting");
+    expectSince({ ...base, state: "question" }, base.time_busy, "question");
+    // Idle and the terminal states: the last turn's end.
+    for (const state of ["idle", "interrupted", "error"]) expectSince({ ...base, state }, T0, state);
+    // Never ran, or no execution stamps at all (older server, file
+    // backends): the last activity.
+    expectSince({ state: "idle", time_updated: T0 + 5 * MINUTE }, T0 + 5 * MINUTE, "never ran");
+    expectSince({ state: "running", time_updated: T0 + 5 * MINUTE }, T0 + 5 * MINUTE, "no execution stamps");
+    // An idle row whose only stamp is an uncleared `busy` knows nothing.
+    expectSince({ state: "idle", time_busy: T0 + 10 * MINUTE }, 0, "idle with only a stale busy");
+    // A `busy` older than `idle` was never cleared (the server died
+    // mid-turn): that "Running" is read off message times.
+    expectSince({ ...base, state: "running", time_idle: T0 + 20 * MINUTE }, base.time_updated, "stale busy");
+    // Suspended / archived: their own moments, else the turn's end.
+    expectSince({ ...base, state: "suspended", time_suspended: T0 + 30 * MINUTE }, T0 + 30 * MINUTE, "suspended");
+    expectSince({ ...base, state: "archived" }, T0, "archived without its stamp");
+    expectSince({ ...base, state: "archived", time_archived: T0 + 40 * MINUTE }, T0 + 40 * MINUTE, "archived");
+    // Delegating: the oldest turn still open among the children.
+    const children = [
+      { state: "running", time_busy: T0 + 30 * MINUTE },
+      { state: "running", time_busy: T0 + 20 * MINUTE },
+      { state: "waiting", time_busy: T0 + 25 * MINUTE },
+      { state: "idle", time_idle: T0 + 50 * MINUTE }, // finished — not an open turn
+      { state: "running" }, // no stamp — unknowable
+    ];
+    expectSince({ ...base, state: "delegating", subsessions: children }, T0 + 20 * MINUTE, "delegating");
+    // …only the blocked ones when asked (the "Subagent needs …" states).
+    const blocked = oldestActiveSince(children, new Set(["waiting", "question"]));
+    if (blocked !== T0 + 25 * MINUTE) throw new Error(`blocked children: ${blocked}`);
+    // No children with stamps (the chat header): the parent's own newest stamp.
+    expectSince({ ...base, state: "delegating" }, base.time_busy, "delegating, no children");
+    expectSince({ ...base, state: "delegating", subsessions: [{ state: "idle" }] }, base.time_busy, "delegating, children finished");
+    // Nothing to go on: 0 — never an invented time.
+    expectSince({ state: "idle" }, 0, "no stamps");
+    if (stateSinceMs(null) !== 0) throw new Error("no row must read 0");
+  });
+
+  check("stateBadge: word · how long, the exact moment on hover (spec/022)", () => {
+    const now = T0 + 100 * MINUTE;
+    const badge = (row) => stateBadge(row, now);
+    const idleSince = now - 9 * 24 * 60 * MINUTE;
+    const idle = badge({ state: "idle", stateLabel: "Idle", stateSince: idleSince });
+    if (idle.text !== "Idle · 1w2d") throw new Error(`idle text: ${idle.text}`);
+    if (idle.title !== `Idle for 1w2d · since ${localDate(idleSince)}`) throw new Error(`idle hover: ${idle.title}`);
+    const running = badge({ state: "running", stateLabel: "Running…", stateSince: now - MINUTE });
+    if (running.text !== "Running… · 1m") throw new Error(`running text: ${running.text}`);
+    if (!running.title.startsWith("Running… for 1m · since ")) throw new Error(`running hover: ${running.title}`);
+    const delegating = badge({ state: "delegating", stateLabel: "Subagents running", stateSince: now - 3 * MINUTE });
+    if (!delegating.title.startsWith("Subagents running for 3m · since ")) throw new Error(`delegating hover: ${delegating.title}`);
+    // Blocked states count from the turn's start, not from the ask (stamped
+    // nowhere): the hover note says so.
+    const askSince = now - 2 * 24 * 60 * MINUTE;
+    const waiting = badge({ state: "waiting", stateLabel: "Subagent needs approval", stateSince: askSince });
+    if (waiting.text !== "Subagent needs approval · 2d") throw new Error(`waiting text: ${waiting.text}`);
+    if (waiting.title !== `Subagent needs approval for up to 2d · turn started ${localDate(askSince)}`) {
+      throw new Error(`waiting hover: ${waiting.title}`);
+    }
+    const question = badge({ state: "question", stateLabel: "Needs answer", stateSince: now - 3 * MINUTE });
+    if (!question.title.startsWith("Needs answer for up to 3m · turn started ")) throw new Error(`question hover: ${question.title}`);
+    // No stamp, or one in the future (a remote clock ahead of ours): the
+    // word alone, no note.
+    for (const row of [{ stateSince: 0 }, {}, { stateSince: now + MINUTE }]) {
+      const bare = badge({ state: "idle", stateLabel: "Idle", ...row });
+      if (bare.text !== "Idle" || bare.title !== "") throw new Error(`bare word: ${JSON.stringify(bare)}`);
+    }
+    // Nothing to show: a pinned id that vanished, no row at all.
+    for (const row of [{ state: "none", stateLabel: "", stateSince: now }, null]) {
+      if (badge(row).text !== "" || badge(row).title !== "") throw new Error(`empty badge: ${JSON.stringify(badge(row))}`);
+    }
+  });
+
+  check("rows carry time.busy / time.idle; decorateRow turns them into stateSince (spec/022)", () => {
+    const driver2 = new OpenCode2Driver({ decorateRow: (row) => row }, { id: "c", kind: "opencode2", name: "opencode", config: {} });
+    const decorate = OpenCodeSessionsPlugin.prototype.decorateRow;
+    const row = driver2.apiSessionRow(
+      {
+        id: "ses_1",
+        title: "T",
+        time: { created: T0, updated: T0 + 5 * MINUTE, busy: T0 + 10 * MINUTE, idle: T0 },
+        location: { directory: "/p" },
+      },
+      "",
+    );
+    if (row.time_busy !== T0 + 10 * MINUTE || row.time_idle !== T0) throw new Error(`stamps: ${row.time_busy}/${row.time_idle}`);
+    if (decorate.call({ vaultRoot: "/vault" }, { ...row, state: "running" }, "").stateSince !== T0 + 10 * MINUTE) {
+      throw new Error("a running row must count from time.busy");
+    }
+    if (decorate.call({ vaultRoot: "/vault" }, { ...row, state: "idle" }, "").stateSince !== T0) {
+      throw new Error("an idle row must count from time.idle");
+    }
+    // An older server omits the stamps: null on the row, and the duration
+    // falls back to the last activity rather than disappearing.
+    const older = driver2.apiSessionRow({ id: "ses_2", time: { created: T0, updated: T0 + MINUTE } }, "");
+    if (older.time_busy !== null || older.time_idle !== null) throw new Error("absent stamps must be null");
+    if (decorate.call({ vaultRoot: "/vault" }, { ...older, state: "idle" }, "").stateSince !== T0 + MINUTE) {
+      throw new Error("without execution stamps the last activity is the bound");
+    }
+    // The placeholder for a vanished pinned id claims no moment.
+    const missing = OpenCodeSessionsPlugin.prototype.missingSessionRow.call(
+      { registry: { defaultConnector: () => null } },
+      "ses_gone",
+    );
+    if (missing.stateSince !== 0) throw new Error(`missing row: ${missing.stateSince}`);
+  });
+
+  await check("DB listing reads time_idle / time_busy — and still lists on a schema without them (spec/022)", async () => {
+    // Only those two columns may be dropped; anything else is still an error.
+    const wanted = ["time_idle", "time_busy"];
+    if (!isMissingColumnError(new Error("Error: in prepare, no such column: session_v2.time_idle"), wanted)) throw new Error("qualified name");
+    if (!isMissingColumnError(new Error("no such column: time_busy"), wanted)) throw new Error("bare name");
+    if (isMissingColumnError(new Error("no such column: session_v2.time_suspended"), wanted)) throw new Error("another column is not optional");
+    if (isMissingColumnError(new Error("database is locked"), wanted)) throw new Error("another error must pass through");
+    if (isMissingColumnError(null, wanted) || isMissingColumnError(undefined, wanted)) throw new Error("no error");
+    // The real thing, against a real temporary database.
+    const sqlitePath = process.platform === "darwin" ? "/usr/bin/sqlite3" : "sqlite3";
+    const run = (args) =>
+      new Promise((resolve, reject) =>
+        require("child_process").execFile(sqlitePath, args, (error, stdout, stderr) =>
+          error ? reject(new Error(String(stderr || error.message).trim())) : resolve(stdout),
+        ),
+      );
+    try {
+      await run(["--version"]);
+    } catch {
+      return console.log("  (skipped: sqlite3 not found — the DB paths were not exercised)");
+    }
+    const columns = [
+      "id text PRIMARY KEY", "parent_id text", "directory text NOT NULL", "title text", "model text", "agent text",
+      "time_created integer NOT NULL", "time_updated integer NOT NULL", "cost real", "tokens_input integer",
+      "tokens_output integer", "tokens_reasoning integer", "time_archived integer", "time_suspended integer",
+      "version text NOT NULL",
+    ];
+    const insert = (extraColumns = "", extraValues = "") =>
+      `INSERT INTO session_v2 (id, directory, title, time_created, time_updated, version${extraColumns})` +
+      ` VALUES ('ses_1', '/p', 'One', ${T0}, ${T0 + 5 * MINUTE}, '2.5.1'${extraValues});`;
+    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "vibed-since-"));
+    const make = async (name, { with: extra = [], without = [], values = insert() } = {}) => {
+      const databasePath = path.join(dir, name);
+      const defs = [...columns.filter((column) => !without.some((name_) => column.startsWith(`${name_} `))), ...extra];
+      await run([
+        databasePath,
+        `CREATE TABLE session_v2 (${defs.join(", ")});` +
+          " CREATE TABLE session_message (session_id text, seq integer, type text, time_updated integer, data text);" +
+          ` ${values}`,
+      ]);
+      return databasePath;
+    };
+    const driverFor = (databasePath) =>
+      new OpenCode2Driver(
+        { resolveDirectories: () => ({ basedir: "", directories: ["/p"] }), decorateRow: (row) => row },
+        { id: "c", kind: "opencode2", name: "opencode", config: { useDatabase: true, databasePath, sqlitePath } },
+      );
+    try {
+      // Current schema: both stamps come through.
+      const current = await make("current.db", {
+        with: ["time_idle integer", "time_busy integer"],
+        values: insert(", time_idle, time_busy", `, ${T0}, ${T0 + 10 * MINUTE}`),
+      });
+      const [row, ...rest] = await driverFor(current).listSessions({ dirs: ["/p"] });
+      if (!row || rest.length) throw new Error("the current schema must list exactly one row");
+      if (row.time_idle !== T0 || row.time_busy !== T0 + 10 * MINUTE) throw new Error(`stamps: ${row.time_idle}/${row.time_busy}`);
+      // An older database: the listing retries without the columns.
+      const old = await make("old.db");
+      const [oldRow, ...oldRest] = await driverFor(old).listSessions({ dirs: ["/p"] });
+      if (!oldRow || oldRow.id !== "ses_1" || oldRest.length) throw new Error("an older schema must still list");
+      if ("time_idle" in oldRow || "time_busy" in oldRow) throw new Error("an older schema lists without the stamps");
+      // …but only for those two.
+      const broken = await make("broken.db", { without: ["time_suspended"] });
+      let failure = null;
+      try {
+        await driverFor(broken).listSessions({ dirs: ["/p"] });
+      } catch (caught) {
+        failure = caught;
+      }
+      if (!failure || !/no such column: session_v2\.time_suspended/.test(String(failure.message))) {
+        throw new Error(`another missing column must fail the listing: ${failure && failure.message}`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await check("badges say how long; the minute tick re-labels them without a reload (spec/022)", async () => {
+    const now = Date.now();
+    // Rows as a connector delivers them — decorated by the plugin's own
+    // decorateRow, which is where stateSince is derived.
+    const decorate = OpenCodeSessionsPlugin.prototype.decorateRow;
+    const sourced = [
+      { id: "ses_run", title: "Busy", state: "running", time_busy: now - MINUTE, time_updated: now, directory: "/p/proj", time_created: 1 },
+      { id: "ses_idle", title: "Quiet", state: "idle", time_idle: now - 9 * 24 * 60 * MINUTE, time_updated: now, directory: "/p/proj", time_created: 2 },
+      { id: "ses_bare", title: "No stamp", state: "idle", directory: "/p/proj", time_created: 3 },
+    ].map((row) => decorate.call({ vaultRoot: "/vault" }, row, ""));
+    let loads = 0;
+    let clock = null;
+    const listing = async () => {
+      loads += 1;
+      return sourced;
+    };
+    const clocked = {
+      ...plugin,
+      subscribeClock: (listener) => {
+        clock = listener;
+        return () => {
+          clock = null;
+        };
+      },
+      registry: {
+        byName: () => ({ connector, driver: { ...driver, listSessions: listing } }),
+        defaultConnector: () => ({ connector, driver: { ...driver, listSessions: listing } }),
+      },
+    };
+    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("load never settled")), 3000));
+    const badges = (root, cls) => Object.fromEntries(collect(root, (el) => el.classes.has(cls)).map((el) => [el._text, el]));
+    const container = makeEl("div");
+    const dash = new SessionsDashboard(clocked, container, {});
+    await Promise.race([dash.mount(), timeout]);
+    if (typeof clock !== "function") throw new Error("a mounted dashboard must join the minute clock");
+    if (loads !== 1) throw new Error(`mount must load once, loaded ${loads}`);
+    const cards = badges(container, "opencode-sessions-badge");
+    for (const text of ["Running… · 1m", "Idle · 1w2d", "Idle"]) {
+      if (!cards[text]) throw new Error(`card badge "${text}" missing — got ${JSON.stringify(Object.keys(cards))}`);
+    }
+    if (!cards["Running… · 1m"].title.startsWith("Running… for 1m · since ")) throw new Error(`running hover: ${cards["Running… · 1m"].title}`);
+    if (!cards["Idle · 1w2d"].title.startsWith("Idle for 1w2d · since ")) throw new Error(`idle hover: ${cards["Idle · 1w2d"].title}`);
+    if (cards.Idle.title !== "") throw new Error("a row without a stamp gets no hover note");
+    // Two minutes on: the same elements are re-labelled, and nothing reloads.
+    at(now + 2 * MINUTE, () => clock());
+    const later = badges(container, "opencode-sessions-badge");
+    if (!later["Running… · 3m"] || !later["Idle · 1w2d"] || !later.Idle) throw new Error(`after the tick: ${JSON.stringify(Object.keys(later))}`);
+    if (Object.keys(later).length !== 3) throw new Error("the tick must re-label in place, not add badges");
+    if (loads !== 1) throw new Error(`the tick must not reload — loads: ${loads}`);
+    // The table's State cell is the same badge.
+    const tableContainer = makeEl("div");
+    const tableDash = new SessionsDashboard(clocked, tableContainer, { layout: "table" });
+    await Promise.race([tableDash.mount(), timeout]);
+    const cells = badges(tableContainer, "opencode-sessions-state");
+    for (const text of ["Running… · 1m", "Idle · 1w2d"]) {
+      if (!cells[text]) throw new Error(`state cell "${text}" missing — got ${JSON.stringify(Object.keys(cells))}`);
+    }
+    if (!cells["Idle · 1w2d"].title.startsWith("Idle for 1w2d · since ")) throw new Error(`cell hover: ${cells["Idle · 1w2d"].title}`);
+    // A destroyed dashboard leaves the clock.
+    dash.destroy();
+    tableDash.destroy();
+    if (clock !== null) throw new Error("destroyed dashboards must leave the clock");
+  });
+
+  check("the minute tick skips a hidden window, survives a failing listener, reaches chat panes (spec/022)", () => {
+    let ticks = 0;
+    const fake = { clockListeners: new Set(), openChatPanes: () => [] };
+    const tick = () => OpenCodeSessionsPlugin.prototype.tickClock.call(fake);
+    const leave = OpenCodeSessionsPlugin.prototype.subscribeClock.call(fake, () => (ticks += 1));
+    // Hidden window: nothing is on screen, nothing to do.
+    globalThis.document = { hidden: true };
+    tick();
+    if (ticks !== 0) throw new Error("a hidden window must not be ticked");
+    globalThis.document = { hidden: false };
+    tick();
+    if (ticks !== 1) throw new Error(`a visible window must be ticked — ${ticks}`);
+    // A failing listener is logged and skipped; the rest still run, and
+    // every open chat pane re-renders its badge.
+    const errors = [];
+    const realError = console.error;
+    const thrower = () => {
+      throw new Error("boom");
+    };
+    console.error = (...args) => errors.push(args.join(" "));
+    try {
+      fake.clockListeners.add(thrower);
+      let rendered = 0;
+      fake.openChatPanes = () => [{ renderBadge: () => (rendered += 1) }];
+      tick();
+      if (ticks !== 2 || rendered !== 1) throw new Error(`after a failure: ticks ${ticks}, panes ${rendered}`);
+      // The same for a pane whose badge cannot render: logged, skipped, and
+      // the next pane still gets its tick.
+      fake.openChatPanes = () => [
+        { renderBadge: () => {
+          throw new Error("pane is gone");
+        } },
+        { renderBadge: () => (rendered += 1) },
+      ];
+      tick();
+      if (rendered !== 2) throw new Error(`a broken pane must not end the round — rendered ${rendered}`);
+    } finally {
+      fake.clockListeners.delete(thrower);
+      fake.openChatPanes = () => [];
+      console.error = realError;
+      delete globalThis.document;
+    }
+    // Three logged failures: the throwing listener on both ticks, the broken pane once.
+    if (errors.length !== 3 || !errors.every((line) => /clock tick failed/.test(line))) {
+      throw new Error(`the failures must be logged: ${JSON.stringify(errors)}`);
+    }
+    if (!/boom/.test(errors[0]) || !/boom/.test(errors[1]) || !/pane is gone/.test(errors[2])) {
+      throw new Error(`unexpected failures: ${JSON.stringify(errors)}`);
+    }
+    // The counted listener ran on each of the three visible ticks so far —
+    // and not again once it has left.
+    if (ticks !== 3) throw new Error(`three visible ticks so far — ${ticks}`);
+    leave();
+    tick();
+    if (ticks !== 3) throw new Error("a listener that left must not run");
+  });
+
+  check("a child-derived state began with the subagents that cause it (spec/022)", () => {
+    const dash = new SessionsDashboard(plugin, makeEl("div"), {});
+    const parent = { id: "p1", state: "idle", stateLabel: "Idle", stateSince: T0 - 60 * MINUTE, time_idle: T0 - 60 * MINUTE, time_created: 1 };
+    const kids = [
+      { id: "c1", parent_id: "p1", state: "running", stateSince: T0 - 10 * MINUTE, time_busy: T0 - 10 * MINUTE, time_created: 2 },
+      { id: "c2", parent_id: "p1", state: "running", stateSince: T0 - 3 * MINUTE, time_busy: T0 - 3 * MINUTE, time_created: 3 },
+      { id: "c3", parent_id: "p1", state: "idle", stateSince: T0 - 20 * MINUTE, time_idle: T0 - 20 * MINUTE, time_created: 4 },
+    ];
+    const grouped = () => dash.groupSubsessions([parent, ...kids]).find((row) => row.id === "p1");
+    let row = grouped();
+    if (row.state !== "delegating" || row.stateSince !== T0 - 10 * MINUTE) {
+      throw new Error(`delegating: ${row.state} since ${row.stateSince}`);
+    }
+    // A blocked child: its own open turn is the bound, not the older sibling's.
+    kids[1].state = "waiting";
+    row = grouped();
+    if (row.state !== "waiting" || row.stateLabel !== "Subagent needs approval" || row.stateSince !== T0 - 3 * MINUTE) {
+      throw new Error(`blocked: ${row.state} since ${row.stateSince}`);
+    }
+    const badge = stateBadge(row, T0);
+    if (badge.text !== "Subagent needs approval · 3m") throw new Error(`blocked badge: ${badge.text}`);
+    if (badge.title !== `Subagent needs approval for up to 3m · turn started ${localDate(T0 - 3 * MINUTE)}`) {
+      throw new Error(`blocked hover: ${badge.title}`);
+    }
+    // Idempotent: every pass derives afresh from the values kept aside.
+    kids[1].state = "running";
+    row = grouped();
+    if (row.state !== "delegating" || row.stateSince !== T0 - 10 * MINUTE || parent.rawSince !== T0 - 60 * MINUTE) {
+      throw new Error(`second pass: ${row.state} since ${row.stateSince}`);
+    }
+    // Children all finished: the parent's own moment again.
+    for (const kid of kids) kid.state = "idle";
+    row = grouped();
+    if (row.state !== "idle" || row.stateSince !== T0 - 60 * MINUTE) throw new Error(`finished children: ${row.state} since ${row.stateSince}`);
+    // Rows that were never decorated stay bare instead of crashing.
+    const bare = dash.groupSubsessions([
+      { id: "q1", state: "idle", time_created: 1 },
+      { id: "q2", parent_id: "q1", state: "running", time_created: 2 },
+    ]).find((r) => r.id === "q1");
+    if (bare.state !== "delegating" || bare.stateSince !== undefined) throw new Error(`bare rows: ${bare.state} since ${bare.stateSince}`);
+  });
+
+  check("the chat badge follows the turn: execution events stamp busy / idle at once (spec/022)", () => {
+    const pane = new SessionChatPane(makeEl("div"), makeChatPlugin(), { sessionId: "ses_1", connectorId: "c1" });
+    pane.badgeEl = makeEl("span");
+    let live = null; // what the driver's live state says (applyLiveEvent ran first)
+    pane.driver = { getLiveState: () => live, streamConnected: () => true };
+    pane.updateComposer = () => {};
+    pane.scheduleCopySync = () => {};
+    pane.scheduleReconcile = () => {};
+    const now = Date.now();
+    pane.session = { time: { created: now - 60 * MINUTE, updated: now - 2 * MINUTE, busy: now - 60 * MINUTE, idle: now - 60 * MINUTE } };
+    at(now, () => {
+      pane.renderBadge();
+      if (pane.badgeEl._text !== "Idle · 1h") throw new Error(`idle badge: ${pane.badgeEl._text}`);
+      if (!pane.badgeEl.title.startsWith("Idle for 1h · since ")) throw new Error(`idle hover: ${pane.badgeEl.title}`);
+      // A turn starts: the envelope's time is the server's stamp.
+      live = { status: "running", at: now };
+      pane.onServerEvent({ type: "session.execution.started", created: now, data: { sessionID: "ses_1" } });
+      if (pane.session.time.busy !== now) throw new Error("execution.started must stamp time.busy");
+      if (pane.badgeEl._text !== "Running… · 0s") throw new Error(`running badge: ${pane.badgeEl._text}`);
+      // …and ends two minutes later: time.idle moves, and the badge follows
+      // without waiting for the after-turn reconcile.
+      live = { status: "interrupted", at: now + 2 * MINUTE };
+      pane.onServerEvent({ type: "session.execution.interrupted", created: now + 2 * MINUTE, data: { sessionID: "ses_1" } });
+    });
+    if (pane.session.time.idle !== now + 2 * MINUTE) throw new Error("execution.interrupted must stamp time.idle");
+    at(now + 2 * MINUTE, () => {
+      pane.renderBadge();
+      if (pane.badgeEl._text !== "Interrupted · 0s") throw new Error(`interrupted badge: ${pane.badgeEl._text}`);
+      if (!pane.badgeEl.title.startsWith("Interrupted for 0s · since ")) throw new Error(`interrupted hover: ${pane.badgeEl.title}`);
+    });
   });
 
   check("README version badge matches manifest.json (release checklist)", () => {

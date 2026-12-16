@@ -25,12 +25,12 @@ transcripts for OpenCode v1 / Claude Code / Codex / Cursor.
 
 | Section | What lives there |
 | --- | --- |
-| helpers | clipboard, shell spawn, date/token formatting, `parseBlockConfig`, block authoring (`composeVibedBlock`, `analyzeVibedLine`, `VIBED_BLOCK_KEYS`, agent reference) |
+| helpers | clipboard, shell spawn, date/token formatting, the state badge's "how long" (`formatDuration`, `stateSinceMs`, `oldestActiveSince`, `stateBadge`, spec/022), `parseBlockConfig`, block authoring (`composeVibedBlock`, `analyzeVibedLine`, `VIBED_BLOCK_KEYS`, agent reference) |
 | filter query | `parseFilterQuery` / `composeFilterQuery` — the dashboard query language (`#tag`, `is:`, `dir:`, `model:`, text) |
 | snippet config | `extractSnippetSessionConfig`, root-state diff/merge helpers (`spec/007`) |
 | connectors | per-kind drivers (OpenCode v2/v1, Claude, Codex, Cursor) + `ConnectorRegistry` |
 | session notes | `SessionNotes` — vault files attached by `session:` frontmatter, Obsidian-semantics tags |
-| dashboard | `SessionsDashboard` (shared by view + embedded blocks), `SessionsDashboardChild` |
+| dashboard | `SessionsDashboard` (shared by view + embedded blocks; badges registered via `paintBadge` and re-labelled text-only by the plugin's minute clock `subscribeClock`/`tickClock`, spec/022), `SessionsDashboardChild` |
 | chat | `SessionChatPane` (host-agnostic chat Component), `SessionChatView` (tab shell), `SessionChatModal` (session dialogue, spec/020: open-in-tab handoff, in-place navigation history, composer stash), `renderDirectoryPicker` / `NewSessionView`, find-in-chat, approvals/questions, jump-to-latest, copy buttons (`syncCopyControls` + `liveStepIds` + `textPartSource`, spec/021), slash commands, `SessionEnvironmentModal`, MCP Apps (sandboxed view frames + `McpAppBridge`, spec/019) |
 | settings tab | connector cards |
 | authoring UI | `VibedBlockSuggest` (EditorSuggest), `VibedInsertModal`, `AgentReferenceFolderModal` |

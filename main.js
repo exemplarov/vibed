@@ -21,6 +21,9 @@ const NOTES_SAVE_DEBOUNCE_MS = 600;
 // Only used when the v2 API event stream is unavailable (SQLite fallback).
 const RUNNING_STALE_MS = 15 * 60 * 1000;
 const ENDPOINT_CACHE_MS = 30 * 1000;
+// State badges say how long ("Running… · 1m") and are re-labelled once a
+// minute — text only, never a reload (spec/022).
+const CLOCK_TICK_MS = 60 * 1000;
 
 const STATE_LABELS = {
   running: "Running…",
@@ -40,6 +43,9 @@ const STATE_LABELS = {
 // dedicated server status for "waiting on a subagent" (parent and child both
 // read as running), so the signal is derived client-side.
 const ACTIVE_STATES = new Set(["running", "delegating", "waiting", "question"]);
+// The states blocked on a human — the children that make a parent read
+// "Subagent needs approval / answer" (spec/011, spec/022).
+const BLOCKED_STATES = new Set(["waiting", "question"]);
 
 // ---------------------------------------------------------------------------
 // Connectors. A connector is one named instance of a backend — the local
@@ -802,6 +808,100 @@ function formatTime(timestamp) {
   return sameDay
     ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+}
+
+// How long, in the largest unit that fits: 44s, 1m, 59m, 1h, 23h, 1d, 6d,
+// then weeks with their days — 1w, 1w1d, 2w (spec/022). Weeks keep the
+// days past the first one because "9d" makes the reader count. Anything
+// that is not a positive span reads "0s".
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.floor(Number(ms) / 1000)) || 0;
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  const weeks = Math.floor(days / 7);
+  return days % 7 ? `${weeks}w${days % 7}d` : `${weeks}w`;
+}
+
+// When a session entered the state its row shows (spec/022), or 0 when no
+// backend stamp tells. Nothing is fetched for this — the listing already
+// carries the stamps. `time_busy` is the start of the most recent turn,
+// `time_idle` the end of the last completed one.
+function stateSinceMs(row) {
+  if (!row) return 0;
+  const stamp = (value) => (Number(value) > 0 ? Number(value) : 0);
+  const busy = stamp(row.time_busy);
+  const idle = stamp(row.time_idle);
+  const updated = stamp(row.time_updated);
+  switch (row.state) {
+    case "running":
+    case "waiting":
+    case "question":
+      // A session blocked on a human still has its turn open, and the ask
+      // itself is stamped nowhere — the turn's start is a stable upper
+      // bound (the hover note says "for up to"). A `busy` older than
+      // `idle` was never cleared (the server died mid-turn) or is absent
+      // (older server, file backends): those states are read off message
+      // times, so the last activity is their honest bound.
+      return (busy && busy >= idle ? busy : 0) || updated;
+    case "delegating":
+      // The parent's own turn is over, or outranked: what runs is the
+      // children's.
+      return oldestActiveSince(row.subsessions) || Math.max(busy, idle) || updated;
+    case "suspended":
+      return stamp(row.time_suspended) || idle || updated;
+    case "archived":
+      return stamp(row.time_archived) || idle || updated;
+    default:
+      // idle, interrupted, error: the last turn's end. A session that
+      // never ran has none and counts from its last update.
+      return idle || updated;
+  }
+}
+
+// The earliest turn still open among a parent's subsessions in the given
+// states — when the parent began reading "Subagents running" (active ones)
+// or "Subagent needs …" (blocked ones) (spec/022).
+function oldestActiveSince(children, states = ACTIVE_STATES) {
+  let oldest = 0;
+  for (const child of Array.isArray(children) ? children : []) {
+    if (!states.has(String(child?.state || "").toLowerCase())) continue;
+    const since = stateSinceMs(child);
+    if (since && (!oldest || since < oldest)) oldest = since;
+  }
+  return oldest;
+}
+
+// A state badge (spec/022): the word, how long, and the exact moment for
+// the hover. Rows are expected decorated (`stateLabel`, `stateSince`).
+// Without a usable stamp the word stands alone — never an invented time —
+// and a stamp in the future (a remote server's clock ahead of ours) counts
+// as unusable.
+function stateBadge(row, now = Date.now()) {
+  const label = String(row?.stateLabel || "");
+  const since = Number(row?.stateSince) > 0 ? Number(row.stateSince) : 0;
+  if (!label || !since || now < since) return { text: label, title: "" };
+  const elapsed = formatDuration(now - since);
+  const state = row.state;
+  // Blocked states count from the turn's start, not from the ask (which
+  // is stamped nowhere): say so.
+  const bounded = state === "waiting" || state === "question";
+  return {
+    text: `${label} · ${elapsed}`,
+    title: `${label} for ${bounded ? "up to " : ""}${elapsed} · ${bounded ? "turn started" : "since"} ${formatDate(since)}`,
+  };
+}
+
+// sqlite's reply to a SELECT naming a column the schema lacks ("no such
+// column: session_v2.time_idle") — lets a query drop its optional columns
+// on an older database instead of failing (spec/022).
+function isMissingColumnError(error, columns) {
+  const match = /no such column: (?:\w+\.)?(\w+)/.exec(String(error?.message || ""));
+  return !!match && columns.includes(match[1]);
 }
 
 function formatTokens(tokens) {
@@ -3377,6 +3477,11 @@ class OpenCode2Driver extends ConnectorDriver {
         model: session.model || null,
         time_created: session.time?.created || null,
         time_updated: session.time?.updated || null,
+        // When the current state began (spec/022): start of the most
+        // recent turn / end of the last completed one. Optional in the
+        // server's schema — absent on older servers.
+        time_busy: session.time?.busy || null,
+        time_idle: session.time?.idle || null,
         // time.archived is exposed since v2.1.0; the suspend timestamp is
         // not, so API rows never report "Suspended" (spec/012).
         time_archived: session.time?.archived || null,
@@ -3466,11 +3571,20 @@ class OpenCode2Driver extends ConnectorDriver {
     // `archived: true` flag opts in. Explicit id lookups bypass this method
     // entirely, so pinned widgets keep showing archived sessions (spec/012).
     if (!blockFlag(options.archived)) clauses.push(`${table}.time_archived IS NULL`);
-    const rows = (await runSqlite(
-      settings.sqlitePath,
-      settings.databasePath,
-      `SELECT ${fields}${stateFields} FROM ${table}${stateJoin} WHERE ${clauses.join(" AND ")} ORDER BY ${table}.time_updated DESC`,
-    )).map((row) =>
+    // When each row's state began (spec/022). Both columns are recent: a
+    // database last written by an older server lacks them, so they ride in
+    // a suffix the retry can drop rather than in the fixed field list.
+    const sinceFields = `, ${table}.time_idle, ${table}.time_busy`;
+    const listingSql = (optional) =>
+      `SELECT ${fields}${optional}${stateFields} FROM ${table}${stateJoin} WHERE ${clauses.join(" AND ")} ORDER BY ${table}.time_updated DESC`;
+    let listed;
+    try {
+      listed = await runSqlite(settings.sqlitePath, settings.databasePath, listingSql(sinceFields));
+    } catch (error) {
+      if (!isMissingColumnError(error, ["time_idle", "time_busy"])) throw error;
+      listed = await runSqlite(settings.sqlitePath, settings.databasePath, listingSql(""));
+    }
+    const rows = listed.map((row) =>
       this.plugin.decorateRow(
         {
           ...row,
@@ -5229,6 +5343,9 @@ class SessionsDashboard {
     this.filterMenuEl = null;
     this.filterMenuDismiss = null;
     this.visible = DEFAULT_PAGE_SIZE;
+    // State badges on screen: { el, row, text }. The minute clock re-labels
+    // them without a re-render (spec/022).
+    this.badgeEls = [];
     // Parents whose subsession list is expanded (show all instead of active
     // only). Keyed by parent session id; reset naturally on reload.
     this.expandedSubs = new Set();
@@ -5474,6 +5591,11 @@ class SessionsDashboard {
 
     this.visible = this.basePageSize();
     this.unsubscribe = this.plugin.subscribe(() => this.load());
+    // The minute clock (spec/022) re-labels badges; it never reloads.
+    this.unsubscribeClock =
+      typeof this.plugin.subscribeClock === "function"
+        ? this.plugin.subscribeClock(() => this.tickClock())
+        : null;
     await this.load();
   }
 
@@ -5481,6 +5603,8 @@ class SessionsDashboard {
     this.disposed = true;
     this.closeFilterMenu();
     if (this.unsubscribe) this.unsubscribe();
+    if (this.unsubscribeClock) this.unsubscribeClock();
+    this.badgeEls = [];
   }
 
   async load() {
@@ -5800,6 +5924,7 @@ class SessionsDashboard {
 
   render() {
     if (this.disposed || !this.listEl) return;
+    this.badgeEls = [];
     const filtered = this.groupSubsessions(this.filteredSessions());
     const sessionsOnly = this.sessionsOnlyMode();
     // Widget mode shows everything listed; paginated mode never truncates
@@ -5920,7 +6045,13 @@ class SessionsDashboard {
       // toggles re-render without a reload), so the pre-derivation state is
       // kept aside and every pass derives from it fresh.
       if (row.rawState === undefined) row.rawState = row.state;
+      if (row.rawSince === undefined) row.rawSince = row.stateSince;
       const children = byParent.get(row.id);
+      // A state the children decide began with them: at the oldest turn
+      // still open among them — the active ones for "Subagents running",
+      // the blocked ones for "Subagent needs …" (spec/022).
+      const oldestSince = (states) => (children ? oldestActiveSince(children, states) : 0);
+      let derived = null;
       if (children) {
         row.subsessions = [...children].sort(
           (a, b) => Number(a.time_created || 0) - Number(b.time_created || 0),
@@ -5932,9 +6063,11 @@ class SessionsDashboard {
         if (childStates.includes("waiting")) {
           row.state = "waiting";
           row.stateLabel = "Subagent needs approval";
+          derived = BLOCKED_STATES;
         } else if (childStates.includes("question")) {
           row.state = "question";
           row.stateLabel = "Subagent needs answer";
+          derived = BLOCKED_STATES;
         } else if (
           row.subsessionsActive > 0 &&
           (row.rawState === "running" || row.rawState === "idle")
@@ -5944,6 +6077,7 @@ class SessionsDashboard {
           // children; only running and idle parents read as delegating.
           row.state = "delegating";
           row.stateLabel = STATE_LABELS.delegating;
+          derived = ACTIVE_STATES;
         } else {
           row.state = row.rawState;
           row.stateLabel = STATE_LABELS[row.rawState] || "";
@@ -5954,6 +6088,7 @@ class SessionsDashboard {
         row.state = row.rawState;
         row.stateLabel = STATE_LABELS[row.rawState] || "";
       }
+      row.stateSince = (derived ? oldestSince(derived) : 0) || row.rawSince;
       top.push(row);
     }
     return top;
@@ -6014,6 +6149,33 @@ class SessionsDashboard {
         text: [child.agent, child.modelLabel].filter(Boolean).join(" · "),
       });
     }
+  }
+
+  // ----- state badge: how long (spec/022) --------------------------------------
+
+  // Writes a row's state badge — the word, how long, the exact moment on
+  // hover — onto `el` and registers it for the minute clock.
+  paintBadge(el, row) {
+    const entry = { el, row, text: null };
+    this.badgeEls.push(entry);
+    this.relabelBadge(entry);
+  }
+
+  relabelBadge(entry) {
+    const badge = stateBadge(entry.row);
+    if (badge.text !== entry.text) {
+      entry.text = badge.text;
+      entry.el.setText(badge.text);
+    }
+    entry.el.title = badge.title;
+  }
+
+  // The minute clock: durations advance ("1m" → "2m"), nothing else moves.
+  // Text only — a reload here would re-query the connector for every
+  // mounted dashboard, which is what `subscribe()` listeners do.
+  tickClock() {
+    if (this.disposed) return;
+    for (const entry of this.badgeEls) this.relabelBadge(entry);
   }
 
   // ----- filtering -------------------------------------------------------------
@@ -6231,10 +6393,12 @@ class SessionsDashboard {
       const headRight = head.createDiv({ cls: "opencode-sessions-card-head-right" });
       const noteFile = this.sessionNoteFile(session);
       if (noteFile) this.noteButton(headRight, noteFile);
-      headRight.createSpan({
-        cls: `opencode-sessions-badge opencode-sessions-badge-${session.state || "none"}`,
-        text: session.stateLabel,
-      });
+      this.paintBadge(
+        headRight.createSpan({
+          cls: `opencode-sessions-badge opencode-sessions-badge-${session.state || "none"}`,
+        }),
+        session,
+      );
       card.createDiv({
         cls: "opencode-sessions-card-meta",
         text: [session.updatedLabel, session.directoryLabel, session.modelLabel, session.agent]
@@ -6292,10 +6456,12 @@ class SessionsDashboard {
       const noteFile = this.sessionNoteFile(session);
       if (noteFile) this.noteButton(title, noteFile);
       if (!session.missing) this.dialogueButton(title, session);
-      row.createEl("td", {
-        cls: `opencode-sessions-state opencode-sessions-state-${session.state || "none"}`,
-        text: session.stateLabel,
-      });
+      this.paintBadge(
+        row.createEl("td", {
+          cls: `opencode-sessions-state opencode-sessions-state-${session.state || "none"}`,
+        }),
+        session,
+      );
       row.createEl("td", { text: session.updatedLabel });
       row.createEl("td", { text: session.modelLabel });
       row.createEl("td", { text: session.agent || "" });
@@ -8215,6 +8381,7 @@ class SessionChatPane extends Component {
     if (!this.sessionId) {
       this.badgeEl.className = `opencode-sessions-badge ${this.isDraft() ? "oc-picker-draft" : "opencode-sessions-badge-none"}`;
       this.badgeEl.setText(this.isDraft() ? "New" : "");
+      this.badgeEl.title = "";
       return;
     }
     const live = this.driver?.getLiveState(this.sessionId) || null;
@@ -8253,7 +8420,35 @@ class SessionChatPane extends Component {
       state = this.session?.time?.archived ? "archived" : "idle";
     }
     this.badgeEl.className = `opencode-sessions-badge opencode-sessions-badge-${state}`;
-    this.badgeEl.setText(STATE_LABELS[state] || "");
+    const badge = stateBadge(this.badgeRow(state));
+    this.badgeEl.setText(badge.text);
+    this.badgeEl.title = badge.title;
+  }
+
+  // This session in row shape, for the badge's "how long" (spec/022): the
+  // server session carries time.busy / time.idle, the SQLite fallback the
+  // same stamps under the row's column names.
+  badgeRow(state) {
+    const time = this.session?.time || {};
+    return {
+      state,
+      stateLabel: STATE_LABELS[state] || "",
+      stateSince: stateSinceMs({
+        state,
+        time_busy: time.busy,
+        time_idle: time.idle,
+        time_archived: time.archived,
+        time_updated: time.updated,
+      }),
+    };
+  }
+
+  // The server stamps time.busy / time.idle as a turn starts and ends, and
+  // the same moments ride on the event envelope — so the badge reads right
+  // at once; the after-turn reconcile later swaps in the server's copy.
+  markSessionTime(key, created) {
+    if (!this.session) return;
+    this.session.time = { ...(this.session.time || {}), [key]: created || Date.now() };
   }
 
   // This session's parent id (task-tool subsessions); null for main
@@ -9125,6 +9320,8 @@ class SessionChatPane extends Component {
           time: {
             created: row.time_created,
             updated: row.time_updated,
+            busy: row.time_busy ?? undefined,
+            idle: row.time_idle ?? undefined,
             archived: row.time_archived ?? undefined,
           },
           location: { directory: row.directory },
@@ -10254,6 +10451,7 @@ class SessionChatPane extends Component {
           this.refreshPendingDescendants().catch(() => {});
           break;
         }
+        this.markSessionTime("busy", event.created);
         this.setBusy(true);
         break;
       case "session.execution.succeeded":
@@ -10261,6 +10459,7 @@ class SessionChatPane extends Component {
           this.refreshPendingDescendants().catch(() => {});
           break;
         }
+        this.markSessionTime("idle", event.created);
         this.setBusy(false, "succeeded");
         this.scheduleReconcile();
         break;
@@ -10269,6 +10468,7 @@ class SessionChatPane extends Component {
           this.refreshPendingDescendants().catch(() => {});
           break;
         }
+        this.markSessionTime("idle", event.created);
         this.setBusy(false, "interrupted");
         this.scheduleReconcile();
         break;
@@ -10277,6 +10477,7 @@ class SessionChatPane extends Component {
           this.refreshPendingDescendants().catch(() => {});
           break;
         }
+        this.markSessionTime("idle", event.created);
         this.setBusy(false, "failed");
         this.scheduleReconcile();
         break;
@@ -11277,6 +11478,7 @@ class SessionChatPane extends Component {
       if (!this.unsubscribed && session) {
         this.session = session;
         this.renderHeader();
+        this.renderBadge(); // the server's stamps for "how long" (spec/022)
       }
       this.lastLoadedAt = Date.now();
       if (this.offline) this.setOffline(false);
@@ -13373,6 +13575,10 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.settings = normalizeSettings(saved, this.vaultRoot);
 
     this.listeners = new Set();
+    // Minute listeners (spec/022): dashboards and chat panes re-label their
+    // state badges. Kept apart from `listeners` — those reload on change.
+    this.clockListeners = new Set();
+    this.clockTimer = null;
     // `${connectorId}:${sessionID}` -> Set<listener(event)> for open chat views.
     this.sessionListeners = new Map();
     // Open environment popups awaiting `mcp.status.changed` (spec/017).
@@ -13582,6 +13788,8 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     this.addRibbonIcon("messages-square", "Open OpenCode sessions", () => this.activateView());
     this.addSettingTab(new OpenCodeSessionsSettingTab(this.app, this));
     this.configureRefreshTimer();
+    // One clock for every mounted dashboard and open chat pane (spec/022).
+    this.clockTimer = window.setInterval(() => this.tickClock(), CLOCK_TICK_MS);
     // (1) Refresh on page load / tab focus: Obsidian restores custom views
     // without calling onOpen again, so an old tab would sit stale forever.
     this.registerEvent(
@@ -13605,6 +13813,7 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
 
   onunload() {
     if (this.refreshTimer) window.clearInterval(this.refreshTimer);
+    if (this.clockTimer) window.clearInterval(this.clockTimer);
     if (this.listRefreshTimer) window.clearTimeout(this.listRefreshTimer);
     // Open dialogues are plugin UI, not leaves — close them (stashes unsent text).
     for (const modal of [...(this.dialogueModals || [])]) {
@@ -13616,6 +13825,7 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     }
     this.registry?.dispose();
     this.listeners.clear();
+    this.clockListeners.clear();
     this.sessionListeners.clear();
     this.mcpStatusHub?.clear();
     if (globalThis.vibed === this.api) delete globalThis.vibed;
@@ -13643,6 +13853,34 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
     if (typeof listener !== "function") return () => {};
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  // Minute listeners (spec/022): dashboards re-label their state badges
+  // against a fresh "now". Deliberately separate from `subscribe()` — those
+  // listeners reload from the connector, these must only touch badge text,
+  // so a tick never costs a query.
+  subscribeClock(listener) {
+    if (typeof listener !== "function") return () => {};
+    this.clockListeners.add(listener);
+    return () => this.clockListeners.delete(listener);
+  }
+
+  // The minute tick: badge durations advance ("1m" → "2m"), nothing else
+  // moves. Skipped while the window is hidden — nothing is on screen, and
+  // the first tick after it returns catches up. It runs for as long as the
+  // app is open, so one broken listener or pane is logged and skipped, not
+  // allowed to end the round.
+  tickClock() {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const guard = (what) => {
+      try {
+        what();
+      } catch (error) {
+        console.error("OpenCode Sessions clock tick failed:", error);
+      }
+    };
+    for (const listener of [...(this.clockListeners || [])]) guard(() => listener());
+    for (const pane of this.openChatPanes()) guard(() => pane.renderBadge());
   }
 
   // Composer stash (spec/020): unsent text a dialogue left behind, keyed by
@@ -14295,9 +14533,11 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
   // gets ready-to-render fields instead of re-implementing formatting.
   // With basedir set, directory labels are shown relative to it.
   // Drivers that compute their own state can preset `row.state`.
+  // `stateSince` (spec/022) is when that state began — 0 when no backend
+  // stamp tells.
   decorateRow(row, basedir = "") {
     const state = row.state || this.sessionState(row);
-    return {
+    const decorated = {
       ...row,
       titleLabel: row.title || "Untitled session",
       state,
@@ -14307,6 +14547,8 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
       directoryLabel: displayDirectory(row.directory, basedir || this.vaultRoot),
       tokensLabel: formatTokensFromRow(row),
     };
+    decorated.stateSince = stateSinceMs(decorated);
+    return decorated;
   }
 
   // Placeholder row for a pinned id that is not in the connector's data
@@ -14319,6 +14561,7 @@ module.exports = class OpenCodeSessionsPlugin extends Plugin {
       titleLabel: id,
       state: "none",
       stateLabel: "",
+      stateSince: 0,
       modelLabel: "",
       updatedLabel: "",
       directoryLabel: "",

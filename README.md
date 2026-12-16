@@ -72,7 +72,7 @@ seconds. Very large transcripts (>128 MB) are refused with a clear message.
 - **Block authoring support**: a command palette form that inserts a new block (with live preview), autocomplete inside every `vibed` fence, and *Copy as vibed block* on dashboard toolbars. See [Authoring dashboards](#authoring-dashboards).
 - **Embedded agent reference**: one command writes/updates an AGENTS.md cheatsheet for AI sessions into any vault folder — vaults never hand-maintain their own copy.
 - **Dedicated view** (command palette: *Open OpenCode sessions*, or the ribbon icon).
-- **Live state tracking** from the v2 event stream (`GET /api/event`): Running…, Idle, Needs approval, Needs answer, Interrupted, Error — updated the instant they change. Falls back to SQLite heuristics when the server is unreachable.
+- **Live state tracking** from the v2 event stream (`GET /api/event`): Running…, Idle, Needs approval, Needs answer, Interrupted, Error — updated the instant they change. Falls back to SQLite heuristics when the server is unreachable. Every state badge also says **how long** — *Running… · 1m*, *Idle · 1w2d* — and hovering it shows the exact moment (*Idle for 1w2d · since 7 Dec 2026, 3:12 pm*). See [How state detection works](#how-state-detection-works).
 - **Subsessions (task-tool subagents)**: subagent sessions never clutter the list — they nest under their parent's card. A parent waiting on running subagents gets a **Subagents running** state (derived — OpenCode reports parent and child both as plain "running"), and the card lists its subsessions: active ones by default, all via the expand toggle. Table layout nests the same strip in a sub-row. Opening a subsession chat shows a **subsession** chip in the header that links back to the main session.
 - **Session chat view**: messages stream in live (text + reasoning + tool calls with input/output); history loads the newest page first and pages in older messages as you scroll to the top. Works for every connector (read-only ones simply don't stream).
 - **Session dialogue**: every session card carries a small picture-in-picture button (bottom-right) that opens the full chat in a dialogue over whatever you are reading — the same transcript, composer, approvals, notes, and MCP Apps as the tab, and it works from the narrow sidebar view. **Open in separate page** (the header's ↗) closes the dialogue and continues the session in a tab, carrying your unsent text and the agent/model picks — for a draft or a running session. Session links inside the chat (subsession → main session, subagent cards) navigate in place; the header's back arrow walks back through them and closes the dialogue at the end. Closing with unsent text keeps it for the next time that session opens.
@@ -442,8 +442,10 @@ await api.server.stop("ses_…");
 ```
 
 Rows come pre-formatted: `titleLabel`, `stateLabel`, `updatedLabel`,
-`modelLabel`, `directoryLabel`, `tokensLabel`, plus `connectorId`,
-`connectorName`, `source` (kind), `readOnly`, and raw backend fields.
+`modelLabel`, `directoryLabel`, `tokensLabel`, plus `stateSince` (ms since
+the epoch: when the current state began, `0` when unknown — the number
+behind the badge's "how long"), `connectorId`, `connectorName`, `source`
+(kind), `readOnly`, and raw backend fields.
 
 ## How state detection works
 
@@ -459,6 +461,18 @@ suggests an open turn (Claude: last line is the user prompt; Codex: last
 event is `task_started`; Cursor: last line is an assistant message without
 `turn_ended`) reads as Running within the same 15-minute window; otherwise
 Idle. OpenCode v1 uses the message-table variant of the v2 fallback.
+
+**How long** (the badge's duration): the server stamps every session with
+`time.busy` (start of the most recent turn) and `time.idle` (end of the last
+completed one), and the badge counts from the stamp that matches the state —
+Running from the turn's start; Idle, Interrupted and Error from its end;
+Suspended and Archived from their own stamps; a parent with subagents from
+the oldest subagent turn still open. A session blocked on an approval or a
+question counts from its turn's start and says *for up to* on hover, because
+the ask itself is stamped nowhere. Older servers, OpenCode v1 and the
+transcript backends carry no such stamps: there the badge counts from the
+last activity. Badges are re-labelled once a minute — text only, never a
+reload.
 
 ## Contact
 

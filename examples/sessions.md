@@ -9,7 +9,8 @@ A dashboard of agent sessions for a couple of workspaces (a current vault plus
 a historical checkout). Rendered natively by the **Vibed** plugin via a
 `vibed` code block — no Datacore involved. Click a title to copy
 its session ID; state badge shows **Running…** while a reply is streaming or a
-question is pending.
+question is pending — and says how long (*Running… · 1m*, *Idle · 1w2d*), with
+the exact moment on hover.
 
 Supported block options: `dirs` (list, or omit for the plugin default; `dir:`
 is an alias for a single directory), `basedir` (optional — relative `dirs`
