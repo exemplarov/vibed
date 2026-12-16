@@ -6937,20 +6937,12 @@ function mcpAppPartKept(part, item) {
 // always follows the element on screen.
 const textPartSource = new WeakMap();
 
-// What a message's copy button copies (spec/021): a prompt as typed, or an
-// answer's text parts in order, joined by blank lines. Thinking and tool
-// calls never ride along — the button hands over the answer, and a pasted
-// `bash: npm test` line is noise in every destination (a note, an issue,
-// another chat); a call that matters is a select-away in its Input block.
-// Read from the parts on screen rather than the message payload: while a
-// turn streams, the text exists only there. Empty means nothing to copy,
-// and the button stays hidden.
-function copyableMessageText(record) {
-  const msg = record?.msg;
-  if (!msg) return "";
-  if (msg.type === "user") return String(msg.text ?? "");
-  if (msg.type !== "assistant") return "";
-  const body = record.el?.querySelector?.(":scope > .oc-msg-body");
+// The text parts of an assistant message on screen, in order: the markdown
+// source of each direct `.oc-text` child, trimmed, blanks dropped. Direct
+// children only, so a stray `.oc-text` nested in rendered markdown cannot
+// double up; an unregistered element falls back to its rendered text.
+function messageTextParts(record) {
+  const body = record?.el?.querySelector?.(":scope > .oc-msg-body");
   const texts = [];
   for (const node of body?.children || []) {
     if (!node.classList?.contains("oc-text")) continue;
@@ -6958,7 +6950,33 @@ function copyableMessageText(record) {
     const text = String(source ?? node.textContent ?? "").trim();
     if (text) texts.push(text);
   }
-  return texts.join("\n\n");
+  return texts;
+}
+
+// What a prompt's copy button copies (spec/021): its text as typed. An
+// assistant message alone is not a copy unit — see copyableResponseText.
+function copyableMessageText(record) {
+  const msg = record?.msg;
+  if (!msg) return "";
+  if (msg.type === "user") return String(msg.text ?? "");
+  if (msg.type === "assistant") return messageTextParts(record).join("\n\n");
+  return "";
+}
+
+// What a response's copy button copies (spec/021): the text parts of every
+// assistant message in the response — the run of messages since the
+// previous prompt — in order, joined by blank lines. Thinking and tool
+// calls never ride along: the button hands over the answer, and a pasted
+// `bash: npm test` line is noise in every destination (a note, an issue,
+// another chat); a call that matters is a select-away in its Input block.
+// Read from the parts on screen rather than the message payloads: while a
+// turn streams, the text exists only there.
+function copyableResponseText(run) {
+  return (run || []).flatMap((record) => messageTextParts(record)).join("\n\n");
+}
+
+function responseHasText(run) {
+  return (run || []).some((record) => messageTextParts(record).length > 0);
 }
 
 // http(s) links go through window.open, which Obsidian routes to the
@@ -7122,6 +7140,11 @@ class SessionChatPane extends Component {
     // false = server without inbox API → legacy rendering).
     this.inbox = new Map();
     this.inboxSupported = null;
+    // Copy buttons (spec/021): the assistant messages of the running turn
+    // — a response holding one is still being written — and the coalesced
+    // pass that places the response buttons.
+    this.liveStepIds = new Set();
+    this.copySyncQueued = false;
     // MCP Apps (spec/019): live view frames by their box element, and the
     // observer that loads a view once it scrolls near.
     this.mcpAppFrames = new Map();
@@ -8181,6 +8204,9 @@ class SessionChatPane extends Component {
   setBusy(busy, outcome = "") {
     this.busy = busy;
     this.liveOutcome = outcome;
+    // A turn that ended leaves no live steps: its responses are complete.
+    if (!busy) this.liveStepIds.clear();
+    this.scheduleCopySync();
     this.renderBadge();
     this.updateComposer();
   }
@@ -8620,7 +8646,10 @@ class SessionChatPane extends Component {
       this.refreshInbox(new Set(listed.map((message) => message.id))).catch(() => {});
       // If the session is already running (view opened mid-stream), adopt it.
       const live = this.driver.getLiveState(this.sessionId);
-      this.setBusy(live?.status === "running" || live?.status === "waiting");
+      const running = live?.status === "running" || live?.status === "waiting";
+      // Its steps arrived with the listing, not as step events.
+      if (running) this.adoptLiveRun();
+      this.setBusy(running);
       this.renderHeader();
       this.renderBadge();
       this.lastLoadedAt = Date.now();
@@ -9117,6 +9146,8 @@ class SessionChatPane extends Component {
     this.chatEl.findAll(".oc-msg").forEach((el) => el.remove());
     this.messages.clear();
     this.order = [];
+    // The listing decides afresh which turn is running (loadInitial).
+    this.liveStepIds.clear();
     this.cursorOlder = null;
     this.olderButton.style.display = "none";
     // Replaced history is not "new" — a full reload must not light the
@@ -9162,6 +9193,9 @@ class SessionChatPane extends Component {
     record = { el, msg: message, json, parts: new Map(), streaming: false };
     this.messages.set(message.id, record);
     this.order.push(message.id);
+    // A step the listing delivers mid-turn (its start event was missed)
+    // belongs to the running turn as much as an announced one (spec/021).
+    if (message.type === "assistant" && this.busy) this.liveStepIds.add(message.id);
     // Arrived while the user is scrolled away (spec/009): bump the
     // jump button's badge instead of yanking the viewport — streaming
     // growth stays pinned to the bottom only when the user is there.
@@ -9205,6 +9239,8 @@ class SessionChatPane extends Component {
     this.messages.delete(id);
     const index = this.order.indexOf(id);
     if (index >= 0) this.order.splice(index, 1);
+    // A prompt that leaves changes where a response ends (spec/021).
+    this.scheduleCopySync();
   }
 
   // Rehydrates pending state from GET /api/session/:id/inbox. `listedIds`
@@ -9301,6 +9337,11 @@ class SessionChatPane extends Component {
 
   renderMessageBody(record) {
     const { el, msg } = record;
+    // A rebuild takes the copy row with it; where the response buttons go
+    // is settled once this batch of renders is done (spec/021).
+    record.copyRow = null;
+    record.copyRun = null;
+    this.scheduleCopySync();
     // A message showing a live MCP App is updated in place: its frame must
     // not leave the document, or the view reloads (spec/019 §E).
     if (msg.type === "assistant" && this.patchAssistantBody(record)) return;
@@ -9315,7 +9356,7 @@ class SessionChatPane extends Component {
       bubble.setText(String(msg.text ?? ""));
       this.renderAttachments(bubble, msg);
       if (pending) this.renderInboxRow(el, pending);
-      this.renderMessageActions(record);
+      if (copyableMessageText(record).trim()) this.renderCopyButton(record);
       return;
     }
     if (msg.type === "assistant") {
@@ -9332,7 +9373,6 @@ class SessionChatPane extends Component {
       } else {
         record.emptyEl = null;
       }
-      this.renderMessageActions(record);
       return;
     }
     // system / synthetic / compaction / agent-switched / model-switched / …
@@ -9403,12 +9443,15 @@ class SessionChatPane extends Component {
     }
   }
 
-  // The action row under a prompt or an answer (spec/021): one icon button
-  // that copies the text. It follows the body — the in-place patch re-adds
-  // it like a full render — and stays hidden while there is nothing to
-  // copy: an answer that has not produced text yet, or one that only
-  // thought or only ran tools.
-  renderMessageActions(record) {
+  // ----- copy buttons (spec/021) ---------------------------------------------
+  //
+  // A prompt's button sits under its bubble whenever the prompt has text.
+  // An answer's is one per response — the run of assistant messages since
+  // the previous prompt (a turn writes one message per step) — under the
+  // last of them, and only once the response has finished.
+
+  // The action row with the one icon button; visibility is the caller's.
+  renderCopyButton(record) {
     const row = record.el.createDiv({ cls: "oc-msg-actions" });
     const button = row.createEl("button", {
       cls: "oc-msg-copy",
@@ -9417,22 +9460,68 @@ class SessionChatPane extends Component {
     setIcon(button, "copy");
     button.addEventListener("click", () => this.copyMessage(record, button));
     record.copyRow = row;
-    record.copyable = null;
-    this.updateCopyControl(record);
+    return row;
   }
 
-  // Matches the copy row's visibility to what the message has to copy.
-  updateCopyControl(record) {
-    const row = record.copyRow;
-    if (!row) return;
-    const copyable = Boolean(copyableMessageText(record).trim());
-    if (copyable === record.copyable) return;
-    record.copyable = copyable;
-    row.style.display = copyable ? "" : "none";
+  // One button per response, at its end, once it has finished. Only the
+  // last message of a run carries it; a run is still being written while
+  // it holds a message of the running turn (`liveStepIds`), and a run
+  // without text has nothing to copy. Coalesced into a microtask — a
+  // reconcile re-renders many messages in one tick — which lands before
+  // the paint, so a rebuilt row never blinks.
+  scheduleCopySync() {
+    if (this.copySyncQueued) return;
+    this.copySyncQueued = true;
+    queueMicrotask(() => {
+      this.copySyncQueued = false;
+      if (!this.unsubscribed) this.syncCopyControls();
+    });
+  }
+
+  syncCopyControls() {
+    let run = [];
+    let live = false;
+    const settle = () => {
+      const tail = run[run.length - 1];
+      if (tail) {
+        // A step appended after a run's old tail takes the button over.
+        for (const record of run.slice(0, -1)) {
+          if (record.copyRow) record.copyRow.style.display = "none";
+        }
+        const show = !live && responseHasText(run);
+        const row = show ? tail.copyRow || this.renderCopyButton(tail) : tail.copyRow;
+        tail.copyRun = run;
+        if (row) row.style.display = show ? "" : "none";
+      }
+      run = [];
+      live = false;
+    };
+    for (const id of this.order) {
+      const record = this.messages.get(id);
+      if (record?.msg?.type !== "assistant") {
+        settle();
+        continue;
+      }
+      run.push(record);
+      if (this.liveStepIds.has(id)) live = true;
+    }
+    settle();
+  }
+
+  // The session was found running with its steps already on screen (view
+  // opened mid-stream): the last response is the turn in progress.
+  adoptLiveRun() {
+    for (let i = this.order.length - 1; i >= 0; i--) {
+      if (this.messages.get(this.order[i])?.msg?.type !== "assistant") break;
+      this.liveStepIds.add(this.order[i]);
+    }
   }
 
   copyMessage(record, button) {
-    const text = copyableMessageText(record);
+    const text =
+      record.msg.type === "user"
+        ? copyableMessageText(record)
+        : copyableResponseText(record.copyRun || [record]);
     if (!text.trim()) return;
     navigator.clipboard
       .writeText(text)
@@ -9538,7 +9627,6 @@ class SessionChatPane extends Component {
     }
     record.parts = parts;
     record.emptyEl = rendered.length ? null : body.createDiv({ cls: "oc-msg-pending", text: "…" });
-    this.renderMessageActions(record);
     return true;
   }
 
@@ -11001,6 +11089,8 @@ class SessionChatPane extends Component {
 
   ensureAssistantMessage(messageId, agent, model) {
     if (!messageId) return null;
+    // A step of the running turn: its response is still being written.
+    this.liveStepIds.add(messageId);
     const existing = this.messages.get(messageId);
     if (existing) return existing;
     return this.upsertMessage({
@@ -11049,8 +11139,6 @@ class SessionChatPane extends Component {
     this.throttledPartUpdate(part, () => {
       part.el.setText(part.buffer);
     });
-    // The first answer text on screen brings the copy button with it.
-    if (kind === "text" && !record.copyable) this.updateCopyControl(record);
   }
 
   endStreamPart(messageId, kind, text) {
@@ -11228,6 +11316,9 @@ class SessionChatPane extends Component {
         const el = this.renderOlderMessageEl(message);
         chat.insertBefore(el, this.olderButton);
       }
+      // Place the response buttons now (spec/021): they add height, and
+      // the viewport anchor below has to see it.
+      this.syncCopyControls();
       // Keep the viewport on the same content: content was added above
       // (column-reverse scrollTop is 0 at the bottom, negative upward).
       chat.scrollTop = beforeTop - (chat.scrollHeight - beforeHeight);

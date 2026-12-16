@@ -17,7 +17,7 @@ src = src.replace(
   obsidianLine,
   `const { Plugin = class {}, ItemView = class {}, Component = class { registerEvent() {} registerDomEvent() {} register() {} load() {} unload() {} }, MarkdownRenderChild = class {}, MarkdownRenderer = class { static render() { return Promise.resolve(); } }, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); this.opened = false; this.closed = false; this.contentEl = globalThis.__smokeEl("div"); this.modalEl = globalThis.__smokeEl("div"); this.titleEl = globalThis.__smokeEl("div"); } open(){ this.opened = true; return this; } close(){ if (this.closed) return; this.closed = true; return this.onClose ? this.onClose() : undefined; } setTitle(t){ this.titleEl.setText(t); return this; } }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, copyableMessageText, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey };`;
+src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, copyableMessageText, copyableResponseText, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -78,6 +78,7 @@ const {
   isRenderablePart,
   hasLiveMcpApps,
   copyableMessageText,
+  copyableResponseText,
   MCP_APP_INITIAL_HEIGHT,
   MCP_APP_MAX_HEIGHT,
   OpenCode2Driver,
@@ -529,11 +530,11 @@ const check = async (name, fn) => {
     if (panes.length !== 2) throw new Error(`live panes: ${panes.length}`);
   });
 
-  // Copy button (spec/021): the text a message hands to the clipboard is a
-  // pure function of what is on screen — a prompt as typed, an answer's
-  // text parts only — and the button follows it: hidden with nothing to
-  // copy, shown from the first streamed text.
-  await check("copy button: prompts as typed, answers as text parts only — no thinking, no tool calls (spec/021)", async () => {
+  // Copy button (spec/021): what goes to the clipboard is a pure function
+  // of what is on screen — a prompt as typed, a response's text parts only
+  // — and the button is one per response, at its end, shown once the
+  // response has finished.
+  await check("copy button: one per response at its end once finished — text parts only, no thinking or tool calls (spec/021)", async () => {
     // The stub DOM's querySelector knows nothing: give an element one that
     // finds its body the way `:scope > .oc-msg-body` does.
     const scoped = (el) => {
@@ -571,64 +572,119 @@ const check = async (name, fn) => {
       body.createEl("details", { cls: "oc-reasoning" });
       body.createDiv({ cls: "oc-tool" });
     });
-    expect(copyableMessageText(assistantOf(toolsOnly)), "", "thinking + tools only");
+    // A response spans its messages; a tools-only step adds nothing.
+    expect(
+      copyableResponseText([assistantOf(toolsOnly), assistantOf(mixed)]),
+      "First.\n\nSecond.\n\nno source registered",
+      "response text",
+    );
+    expect(copyableResponseText([assistantOf(toolsOnly)]), "", "thinking + tools only");
     expect(copyableMessageText({ el: mixed, msg: { type: "user", text: "  as typed  " } }), "  as typed  ", "prompt");
     expect(copyableMessageText({ el: mixed, msg: { type: "system", text: "note" } }), "", "a system note");
 
-    // Rendering: every prompt and answer gets the row under its body; it
-    // stays hidden while there is nothing to copy.
+    // A transcript: each prompt opens a response; a response is the run of
+    // assistant messages up to the next prompt. Response buttons are placed
+    // by one coalesced pass after the renders of a tick.
     const pane = new SessionChatPane(makeEl("div"), makeChatPlugin(), { sessionId: "ses_1", connectorId: "c1" });
-    const render = (msg) => {
+    pane.chatEl = makeEl("div");
+    const createDiv = pane.chatEl.createDiv.bind(pane.chatEl);
+    pane.chatEl.createDiv = (o) => scoped(createDiv(o)); // what upsertMessage renders into
+    pane.chatAtBottom = () => true;
+    pane.renderBadge = () => {};
+    pane.updateComposer = () => {};
+    const add = (msg) => {
       const record = { el: scoped(makeEl("div", { cls: "oc-msg" })), msg, json: "", parts: new Map() };
+      pane.messages.set(msg.id, record);
+      pane.order.push(msg.id);
       pane.renderMessageBody(record);
       return record;
     };
+    const shown = (record) => Boolean(record.copyRow) && record.copyRow.style.display !== "none";
     const buttonOf = (record) => record.copyRow.children[0];
-    const prompt = render({ id: "u1", type: "user", text: "the prompt" });
-    const answer = render({
+    const prompt = add({ id: "u1", type: "user", text: "the prompt" });
+    const a1 = add({
       id: "a1",
       type: "assistant",
       content: [
         { type: "reasoning", text: "thinking…" },
         { type: "tool", id: "t1", name: "bash", state: { status: "completed", input: { cmd: "npm test" } } },
-        { type: "text", text: "**Answer**" },
-        { type: "tool", id: "t2", name: "read", state: { status: "completed", input: {} } },
-        { type: "text", text: "Tail." },
       ],
     });
-    const tools = render({
-      id: "a2",
-      type: "assistant",
-      content: [{ type: "tool", id: "t3", name: "bash", state: { status: "running", input: {} } }],
-    });
-    const live = render({ id: "a3", type: "assistant", content: [] });
-    for (const record of [prompt, answer]) {
-      const row = record.copyRow;
-      const button = row && buttonOf(record);
-      if (!row || row.style.display !== "") throw new Error("a message with text must show its copy row");
-      if (record.el.children.at(-1) !== row) throw new Error("the copy row must sit under the bubble/body");
-      if (!row.classes.has("oc-msg-actions") || button.tagName !== "button" || !button.classes.has("oc-msg-copy")) {
+    const a2 = add({ id: "a2", type: "assistant", content: [{ type: "text", text: "**Answer**" }] });
+    const a3 = add({ id: "a3", type: "assistant", content: [{ type: "tool", id: "t2", name: "read", state: { status: "completed", input: {} } }] });
+    add({ id: "u2", type: "user", text: "next prompt" });
+    const a4 = add({ id: "a4", type: "assistant", content: [{ type: "text", text: "Tail." }] });
+    if (shown(a2) || shown(a4)) throw new Error("no response button before the placing pass");
+    await settle();
+    for (const record of pane.messages.values()) {
+      if (record.msg.type !== "user") continue;
+      const button = record.copyRow && buttonOf(record);
+      if (!shown(record) || record.el.children.at(-1) !== record.copyRow) throw new Error("a prompt shows its button under its bubble");
+      if (!record.copyRow.classes.has("oc-msg-actions") || button.tagName !== "button" || !button.classes.has("oc-msg-copy")) {
         throw new Error("the copy row must hold the icon button");
       }
       if (button.attr["aria-label"] !== "Copy message" || button.attr.title !== "Copy") throw new Error("copy button labels");
     }
-    for (const record of [tools, live]) {
-      if (record.copyRow.style.display !== "none" || record.copyable !== false) throw new Error("nothing to copy → hidden row");
-    }
-    expect(copyableMessageText(answer), "**Answer**\n\nTail.", "rendered answer");
+    // Response 1 is a1..a3: one button, under its last message — itself a
+    // tool-only step; the text lives in a2. Nothing under the other steps.
+    if (!shown(a3) || a3.el.children.at(-1) !== a3.copyRow) throw new Error("a response's button sits under its last message");
+    if (a1.copyRow || a2.copyRow) throw new Error("a step that is not the end of its response gets no button");
+    if (!shown(a4)) throw new Error("a single-step response shows its button");
+    expect(copyableResponseText(a3.copyRun), "**Answer**", "response text");
+    expect(copyableResponseText(a4.copyRun), "Tail.", "single-step response");
+    if (a3.copyRun.length !== 3 || a3.copyRun[0] !== a1) throw new Error("a response runs back to the previous prompt");
 
-    // Streaming: thinking alone keeps the row hidden; the first text delta
-    // shows it, and it keeps tracking the part until it ends.
-    pane.messages.set("a3", live);
-    pane.beginStreamPart("a3", "reasoning", 0);
-    pane.appendStreamDelta("a3", "reasoning", "thinking");
-    if (live.copyRow.style.display !== "none") throw new Error("thinking alone must not show the copy row");
-    pane.beginStreamPart("a3", "text", 1);
-    pane.appendStreamDelta("a3", "text", "Str");
-    if (live.copyRow.style.display !== "" || live.copyable !== true) throw new Error("the first text delta must show the copy row");
-    expect(copyableMessageText(live), "Str", "streaming");
-    pane.endStreamPart("a3", "text", "Streamed.");
-    expect(copyableMessageText(live), "Streamed.", "after the part ends");
+    // A step appended to a finished response takes its button over; a
+    // removed one hands it back.
+    const a6 = add({ id: "a6", type: "assistant", content: [{ type: "text", text: "More." }] });
+    await settle();
+    if (shown(a4) || !shown(a6)) throw new Error("the new last step takes the button over");
+    expect(copyableResponseText(a6.copyRun), "Tail.\n\nMore.", "appended step");
+    pane.removeMessage("a6");
+    await settle();
+    if (!shown(a4)) throw new Error("a removed step hands the button back");
+
+    // A response of tool calls only has nothing to copy.
+    add({ id: "u3", type: "user", text: "tools only" });
+    const a5 = add({ id: "a5", type: "assistant", content: [{ type: "tool", id: "t3", name: "bash", state: { status: "completed", input: {} } }] });
+    await settle();
+    if (a5.copyRow) throw new Error("a response of tool calls only has no button");
+
+    // A running turn: sending alone changes nothing (no step is live yet);
+    // every step the turn writes is live — announced, streamed, or
+    // delivered by the listing — so its response shows no button, whatever
+    // arrives below it (a queued prompt), until the turn ends.
+    add({ id: "u4", type: "user", text: "live turn" });
+    pane.setBusy(true);
+    pane.syncCopyControls();
+    if (!shown(a4)) throw new Error("sending must not unfinish the previous response");
+    pane.ensureAssistantMessage("a7", "build", null);
+    const a7 = pane.messages.get("a7");
+    pane.beginStreamPart("a7", "text", 0);
+    pane.appendStreamDelta("a7", "text", "Streaming…");
+    pane.upsertMessage({ id: "a8", type: "assistant", content: [{ type: "text", text: "Listed." }] });
+    if (!pane.liveStepIds.has("a8")) throw new Error("a step the listing delivers mid-turn is live");
+    add({ id: "u5", type: "user", text: "queued" });
+    await settle();
+    if (a7.copyRow || pane.messages.get("a8").copyRow) throw new Error("a running turn shows no response button");
+    pane.endStreamPart("a7", "text", "Streaming done.");
+    pane.setBusy(false, "succeeded");
+    await settle();
+    const a8 = pane.messages.get("a8");
+    if (!shown(a8) || a7.copyRow) throw new Error("a finished turn leaves one button, under its last step");
+    expect(copyableResponseText(a8.copyRun), "Streaming done.\n\nListed.", "finished turn");
+    if (pane.liveStepIds.size) throw new Error("a finished turn keeps no live steps");
+
+    // Opened mid-stream: the steps came with the listing, so the last
+    // response is the running turn.
+    add({ id: "u6", type: "user", text: "adopt" });
+    const a9 = add({ id: "a9", type: "assistant", content: [{ type: "text", text: "Mid-stream." }] });
+    await settle();
+    if (!shown(a9)) throw new Error("the last response reads as finished until the turn is adopted");
+    pane.adoptLiveRun();
+    pane.setBusy(true);
+    pane.syncCopyControls();
+    if (shown(a9) || !pane.liveStepIds.has("a9")) throw new Error("an adopted running turn keeps its response unfinished");
 
     // Click: the clipboard gets exactly that text; the icon flips to a
     // check and back.
@@ -647,9 +703,13 @@ const check = async (name, fn) => {
       if (!button.classes.has("is-copied") || button.attr["aria-label"] !== "Copied" || button.attr.title !== "Copied") {
         throw new Error("the button must acknowledge the copy");
       }
-      for (const listener of buttonOf(answer).listeners.click) listener();
+      for (const listener of buttonOf(a3).listeners.click) listener();
       await settle();
-      expect(written.join("|"), "the prompt|**Answer**\n\nTail.", "clipboard after the answer");
+      expect(written.join("|"), "the prompt|**Answer**", "clipboard after the response");
+      // The whole finished turn, both of its steps.
+      for (const listener of buttonOf(a8).listeners.click) listener();
+      await settle();
+      expect(written.join("|"), "the prompt|**Answer**|Streaming done.\n\nListed.", "clipboard after the turn");
       timers[0]();
       if (button.classes.has("is-copied") || button.attr["aria-label"] !== "Copy message" || button.attr.title !== "Copy") {
         throw new Error("the acknowledgement must revert");
