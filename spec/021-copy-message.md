@@ -1,6 +1,6 @@
 # spec/021 — Copy button: per prompt, one per response
 
-Status: implemented (unreleased)
+Status: implemented (v0.26.0)
 
 ## Problem
 

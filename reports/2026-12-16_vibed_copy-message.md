@@ -5,8 +5,7 @@ copies the rendered HTML — fences lose their backticks, links their URLs —
 and walks through Thinking and tool calls unless steered around. Every
 mainstream chat UI has a copy button per message; vibed had none, and for
 an Obsidian plugin the natural destination of an answer is a note, which
-wants markdown. Unreleased (no version bump); working tree committed.
-Spec: `spec/021-copy-message.md`.
+wants markdown. Released as 0.26.0. Spec: `spec/021-copy-message.md`.
 
 ## Two cuts
 
@@ -87,4 +86,5 @@ exist yet (a position rule blanks the previous answer's button there).
 ## Follow-ups (not done)
 
 - Per-block copy buttons on tool Input / Output (IDE-style).
-- Release: bump manifest + README badge (0.26.0), tag, publish.
+- Hand verification in Obsidian of the items above (released on the
+  stubbed-DOM evidence alone).
