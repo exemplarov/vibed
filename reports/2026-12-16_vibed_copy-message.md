@@ -44,6 +44,10 @@ feature.
 - Mutation check: removing the streaming reveal and changing the
   blank-line join each fail the new check; both reverted.
 - Not yet verified by hand in Obsidian (stubbed DOM only) — see below.
+- Installed for testing to `~/vaults/loomp-os/.obsidian/plugins/vibed/`
+  (the vault's dev clone: the four-file overlay over `65624fd`, as every
+  previous install there). The vault's hot-reload plugin reloads vibed on
+  the `main.js`/`styles.css` mtime change.
 
 ## To check by hand
 
