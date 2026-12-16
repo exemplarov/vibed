@@ -1069,6 +1069,56 @@
   color: var(--text-muted);
 }
 
+/* Message actions (spec/021): a copy button under every prompt and answer.
+ * Quiet like the other icon buttons: a flat 1.6rem hit box (Obsidian's base
+ * button is input-height) around an xs icon. An answer's button is always
+ * on show; a prompt's fades in on hover/focus (keyboard reaches it the same
+ * way), as in the common chat UIs. */
+.oc-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.2rem;
+}
+
+.oc-msg-user .oc-msg-actions {
+  justify-content: flex-end;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.oc-msg-user:hover .oc-msg-actions,
+.oc-msg-user:focus-within .oc-msg-actions {
+  opacity: 1;
+}
+
+.oc-msg-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: var(--radius-s);
+  color: var(--text-faint);
+  cursor: pointer;
+  --icon-size: var(--icon-xs);
+  --icon-stroke: var(--icon-xs-stroke-width);
+}
+
+.oc-msg-copy:hover,
+.oc-msg-copy:focus-visible {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.oc-msg-copy.is-copied {
+  color: var(--color-green);
+}
+
 .oc-msg-meta {
   font-size: var(--font-smallest);
   color: var(--text-faint);

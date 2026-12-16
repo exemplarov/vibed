@@ -6930,6 +6930,37 @@ function mcpAppPartKept(part, item) {
   return Boolean(part.renderedFrom) && deepEqual(part.renderedFrom, item);
 }
 
+// Markdown source behind each rendered text part (element → string): the
+// copy button hands this to the clipboard (spec/021), so an answer pastes
+// into a note as the markdown the model wrote, not as the rendered HTML.
+// The final render and every streaming delta go through it, so the source
+// always follows the element on screen.
+const textPartSource = new WeakMap();
+
+// What a message's copy button copies (spec/021): a prompt as typed, or an
+// answer's text parts in order, joined by blank lines. Thinking and tool
+// calls never ride along — the button hands over the answer, and a pasted
+// `bash: npm test` line is noise in every destination (a note, an issue,
+// another chat); a call that matters is a select-away in its Input block.
+// Read from the parts on screen rather than the message payload: while a
+// turn streams, the text exists only there. Empty means nothing to copy,
+// and the button stays hidden.
+function copyableMessageText(record) {
+  const msg = record?.msg;
+  if (!msg) return "";
+  if (msg.type === "user") return String(msg.text ?? "");
+  if (msg.type !== "assistant") return "";
+  const body = record.el?.querySelector?.(":scope > .oc-msg-body");
+  const texts = [];
+  for (const node of body?.children || []) {
+    if (!node.classList?.contains("oc-text")) continue;
+    const source = textPartSource.get(node);
+    const text = String(source ?? node.textContent ?? "").trim();
+    if (text) texts.push(text);
+  }
+  return texts.join("\n\n");
+}
+
 // http(s) links go through window.open, which Obsidian routes to the
 // system browser; anything else (mailto:) through Electron's shell.
 function openExternalUrl(url) {
@@ -9284,6 +9315,7 @@ class SessionChatPane extends Component {
       bubble.setText(String(msg.text ?? ""));
       this.renderAttachments(bubble, msg);
       if (pending) this.renderInboxRow(el, pending);
+      this.renderMessageActions(record);
       return;
     }
     if (msg.type === "assistant") {
@@ -9300,6 +9332,7 @@ class SessionChatPane extends Component {
       } else {
         record.emptyEl = null;
       }
+      this.renderMessageActions(record);
       return;
     }
     // system / synthetic / compaction / agent-switched / model-switched / …
@@ -9368,6 +9401,61 @@ class SessionChatPane extends Component {
     for (const chip of chips) {
       wrap.createSpan({ cls: "oc-chip", text: chip.name || chip.id || "attachment" });
     }
+  }
+
+  // The action row under a prompt or an answer (spec/021): one icon button
+  // that copies the text. It follows the body — the in-place patch re-adds
+  // it like a full render — and stays hidden while there is nothing to
+  // copy: an answer that has not produced text yet, or one that only
+  // thought or only ran tools.
+  renderMessageActions(record) {
+    const row = record.el.createDiv({ cls: "oc-msg-actions" });
+    const button = row.createEl("button", {
+      cls: "oc-msg-copy",
+      attr: { "aria-label": "Copy message", title: "Copy" },
+    });
+    setIcon(button, "copy");
+    button.addEventListener("click", () => this.copyMessage(record, button));
+    record.copyRow = row;
+    record.copyable = null;
+    this.updateCopyControl(record);
+  }
+
+  // Matches the copy row's visibility to what the message has to copy.
+  updateCopyControl(record) {
+    const row = record.copyRow;
+    if (!row) return;
+    const copyable = Boolean(copyableMessageText(record).trim());
+    if (copyable === record.copyable) return;
+    record.copyable = copyable;
+    row.style.display = copyable ? "" : "none";
+  }
+
+  copyMessage(record, button) {
+    const text = copyableMessageText(record);
+    if (!text.trim()) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => this.flashCopied(button))
+      .catch(() => new Notice("Copy failed"));
+  }
+
+  // Copy feedback: the icon flips to a check for a moment — the usual chat
+  // acknowledgement, nothing to dismiss.
+  flashCopied(button) {
+    const draw = (icon, label, title) => {
+      button.empty();
+      setIcon(button, icon);
+      button.setAttribute("aria-label", label);
+      button.setAttribute("title", title);
+    };
+    window.clearTimeout(button.copiedTimer);
+    button.addClass("is-copied");
+    draw("check", "Copied", "Copied");
+    button.copiedTimer = window.setTimeout(() => {
+      button.removeClass("is-copied");
+      draw("copy", "Copy message", "Copy");
+    }, 1500);
   }
 
   // The meta line and the error note above an assistant message's body.
@@ -9450,6 +9538,7 @@ class SessionChatPane extends Component {
     }
     record.parts = parts;
     record.emptyEl = rendered.length ? null : body.createDiv({ cls: "oc-msg-pending", text: "…" });
+    this.renderMessageActions(record);
     return true;
   }
 
@@ -9477,6 +9566,7 @@ class SessionChatPane extends Component {
   }
 
   renderTextPart(el, text, markdown) {
+    textPartSource.set(el, String(text || ""));
     if (markdown && el.dataset.rendered !== "streaming") {
       el.empty();
       MarkdownRenderer.render(this.app, String(text || ""), el, "", this).catch(() => {
@@ -10955,9 +11045,12 @@ class SessionChatPane extends Component {
     const part = record?.parts.get(`live:${kind}`);
     if (!part) return;
     part.buffer = (part.buffer || "") + delta;
+    textPartSource.set(part.el, part.buffer);
     this.throttledPartUpdate(part, () => {
       part.el.setText(part.buffer);
     });
+    // The first answer text on screen brings the copy button with it.
+    if (kind === "text" && !record.copyable) this.updateCopyControl(record);
   }
 
   endStreamPart(messageId, kind, text) {

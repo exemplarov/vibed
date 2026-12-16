@@ -15,9 +15,9 @@ const obsidianLine = src.split("\n").find((l) => l.includes('require("obsidian")
 if (!obsidianLine) throw new Error("obsidian require not found in main.js");
 src = src.replace(
   obsidianLine,
-  `const { Plugin = class {}, ItemView = class {}, Component = class { registerEvent() {} registerDomEvent() {} register() {} load() {} unload() {} }, MarkdownRenderChild = class {}, MarkdownRenderer = class {}, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); this.opened = false; this.closed = false; this.contentEl = globalThis.__smokeEl("div"); this.modalEl = globalThis.__smokeEl("div"); this.titleEl = globalThis.__smokeEl("div"); } open(){ this.opened = true; return this; } close(){ if (this.closed) return; this.closed = true; return this.onClose ? this.onClose() : undefined; } setTitle(t){ this.titleEl.setText(t); return this; } }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
+  `const { Plugin = class {}, ItemView = class {}, Component = class { registerEvent() {} registerDomEvent() {} register() {} load() {} unload() {} }, MarkdownRenderChild = class {}, MarkdownRenderer = class { static render() { return Promise.resolve(); } }, Modal = class { constructor(app){ if (!app) throw new Error("Modal constructed without an App — pass plugin.app at the call site"); this.opened = false; this.closed = false; this.contentEl = globalThis.__smokeEl("div"); this.modalEl = globalThis.__smokeEl("div"); this.titleEl = globalThis.__smokeEl("div"); } open(){ this.opened = true; return this; } close(){ if (this.closed) return; this.closed = true; return this.onClose ? this.onClose() : undefined; } setTitle(t){ this.titleEl.setText(t); return this; } }, Menu = class { constructor(){ (globalThis.__smokeMenus = globalThis.__smokeMenus || []).push(this); this.items = []; } addItem(fn){ const item = { _title: "", setTitle(t){ this._title = t; return this; }, setIcon(){ return this; }, setDisabled(){ return this; }, onClick(handler){ this._onClick = handler; return this; } }; if (fn) fn(item); this.items.push(item); return this; } addSeparator(){ return this; } showAtMouseEvent() {} }, Notice = class { constructor(m){this.m=m} }, PluginSettingTab = class {}, Setting = class {}, setIcon = () => {}, EditorSuggest = class {}, FuzzySuggestModal = class { setPlaceholder() {} open() {} }, TFile = class {}, TFolder = class {} } = {};`,
 );
-src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey };`;
+src += `\nconst __OpenCodeSessionsPlugin = module.exports;\nmodule.exports = { OpenCodeSessionsPlugin: __OpenCodeSessionsPlugin, SessionChatPane, SessionChatModal, SessionsDashboard, SessionNotes, parseBlockConfig, extractSnippetSessionConfig, normalizeModelRef, resolveDefaultModelRef, deepMerge, deepEqual, mergeConfigChain, diffRootState, missingSkillSources, normalizeInstallCommand, checkSkillInstalls, expandHomePath, splitDirGlobs, directoryInSubtree, directoryMatchesFilter, composeVibedBlock, applyAgentReference, analyzeVibedLine, normalizeTagList, composerCommandQuery, filterCommands, parseComposerCommand, mergePromptHistory, normalizeMcpList, normalizeCommandList, normalizeSkillList, normalizeInboxItem, inboxMessageFrom, mcpStatusMeta, mcpStatusEventMatches, McpStatusHub, VIBED_HELP_MD, AGENT_REFERENCE_MD, planOpenCodeSync, openCodeKeyNote, topLevelJsonBlocks, inOpenCodeSection, openCodeSyncStatus, OpenCodeSyncModal, OpenCodeClient, McpAppBridge, mcpAppsFromTool, mcpAppDocument, mcpAppPolicy, mcpAppSourceDoc, mcpAppLink, mcpAppErrorText, mcpAppPartKept, contentPartKey, isRenderablePart, hasLiveMcpApps, copyableMessageText, MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, OpenCode2Driver, composerStashKey };`;
 
 const tmp = path.join(require("os").tmpdir(), "vibed-dashboard-smoke.js");
 fs.writeFileSync(tmp, src);
@@ -77,6 +77,7 @@ const {
   contentPartKey,
   isRenderablePart,
   hasLiveMcpApps,
+  copyableMessageText,
   MCP_APP_INITIAL_HEIGHT,
   MCP_APP_MAX_HEIGHT,
   OpenCode2Driver,
@@ -113,13 +114,22 @@ function makeEl(tag, opts = {}) {
     addEventListener(type, fn) {
       (this.listeners[type] = this.listeners[type] || []).push(fn);
     },
-    setAttribute() {},
+    setAttribute(name, value) {
+      // Recorded so checks can read what a render put on the element.
+      (el.attrs = el.attrs || {})[name] = String(value);
+    },
     focus() {
       this.focused = true;
     },
     appendChild(child) {
       this.children.push(child);
       return child;
+    },
+    insertBefore(node, ref) {
+      const index = this.children.indexOf(ref);
+      if (index < 0) this.children.push(node);
+      else this.children.splice(index, 0, node);
+      return node;
     },
     createDiv(o = {}) {
       return this.appendChild(makeEl("div", o));
@@ -154,7 +164,12 @@ function makeEl(tag, opts = {}) {
     },
   };
   if (opts.text) el._text = String(opts.text);
-  if (opts.attr) el.attr = opts.attr;
+  // The real createEl applies `attr` through setAttribute; checks read the
+  // result (creation options and later updates alike) on `attr`/`attrs`.
+  if (opts.attr) {
+    for (const [name, value] of Object.entries(opts.attr)) el.setAttribute(name, value);
+    el.attr = el.attrs;
+  }
   if (opts.value !== undefined) el.value = String(opts.value);
   if (opts.cls) String(opts.cls).split(/\s+/).filter(Boolean).forEach((c) => el.classes.add(c));
   return el;
@@ -512,6 +527,139 @@ const check = async (name, fn) => {
       dialogueModals: new Set([{ pane: { mounted: true } }, { pane: null }]),
     });
     if (panes.length !== 2) throw new Error(`live panes: ${panes.length}`);
+  });
+
+  // Copy button (spec/021): the text a message hands to the clipboard is a
+  // pure function of what is on screen — a prompt as typed, an answer's
+  // text parts only — and the button follows it: hidden with nothing to
+  // copy, shown from the first streamed text.
+  await check("copy button: prompts as typed, answers as text parts only — no thinking, no tool calls (spec/021)", async () => {
+    // The stub DOM's querySelector knows nothing: give an element one that
+    // finds its body the way `:scope > .oc-msg-body` does.
+    const scoped = (el) => {
+      el.querySelector = (selector) =>
+        /(^|\s|>)\.oc-msg-body$/.test(selector)
+          ? el.children.find((c) => c.classes.has("oc-msg-body")) || null
+          : null;
+      return el;
+    };
+    const messageEl = (build) => {
+      const node = scoped(makeEl("div", { cls: "oc-msg" }));
+      build(node.createDiv({ cls: "oc-msg-body" }));
+      return node;
+    };
+    const renderText = (el, text) => SessionChatPane.prototype.renderTextPart.call({ app: {} }, el, text, false);
+    const expect = (actual, wanted, what) => {
+      if (actual !== wanted) throw new Error(`${what}: ${JSON.stringify(actual)} ≠ ${JSON.stringify(wanted)}`);
+    };
+    const assistantOf = (el) => ({ el, msg: { type: "assistant", content: [] } });
+
+    // Extraction: direct text parts in order, blank-line joined and
+    // trimmed; reasoning, tools (and anything nested in them) and blank
+    // parts skip; an unregistered source falls back to the rendered text.
+    const mixed = messageEl((body) => {
+      renderText(body.createDiv({ cls: "oc-text" }), "First.");
+      body.createEl("details", { cls: "oc-reasoning" });
+      renderText(body.createDiv({ cls: "oc-tool" }).createDiv({ cls: "oc-text" }), "nested in a tool, not a part");
+      renderText(body.createDiv({ cls: "oc-text" }), "\n\nSecond.\n");
+      renderText(body.createDiv({ cls: "oc-text" }), "   ");
+      const plain = body.createDiv({ cls: "oc-text" });
+      plain.textContent = "no source registered";
+    });
+    expect(copyableMessageText(assistantOf(mixed)), "First.\n\nSecond.\n\nno source registered", "mixed answer");
+    const toolsOnly = messageEl((body) => {
+      body.createEl("details", { cls: "oc-reasoning" });
+      body.createDiv({ cls: "oc-tool" });
+    });
+    expect(copyableMessageText(assistantOf(toolsOnly)), "", "thinking + tools only");
+    expect(copyableMessageText({ el: mixed, msg: { type: "user", text: "  as typed  " } }), "  as typed  ", "prompt");
+    expect(copyableMessageText({ el: mixed, msg: { type: "system", text: "note" } }), "", "a system note");
+
+    // Rendering: every prompt and answer gets the row under its body; it
+    // stays hidden while there is nothing to copy.
+    const pane = new SessionChatPane(makeEl("div"), makeChatPlugin(), { sessionId: "ses_1", connectorId: "c1" });
+    const render = (msg) => {
+      const record = { el: scoped(makeEl("div", { cls: "oc-msg" })), msg, json: "", parts: new Map() };
+      pane.renderMessageBody(record);
+      return record;
+    };
+    const buttonOf = (record) => record.copyRow.children[0];
+    const prompt = render({ id: "u1", type: "user", text: "the prompt" });
+    const answer = render({
+      id: "a1",
+      type: "assistant",
+      content: [
+        { type: "reasoning", text: "thinking…" },
+        { type: "tool", id: "t1", name: "bash", state: { status: "completed", input: { cmd: "npm test" } } },
+        { type: "text", text: "**Answer**" },
+        { type: "tool", id: "t2", name: "read", state: { status: "completed", input: {} } },
+        { type: "text", text: "Tail." },
+      ],
+    });
+    const tools = render({
+      id: "a2",
+      type: "assistant",
+      content: [{ type: "tool", id: "t3", name: "bash", state: { status: "running", input: {} } }],
+    });
+    const live = render({ id: "a3", type: "assistant", content: [] });
+    for (const record of [prompt, answer]) {
+      const row = record.copyRow;
+      const button = row && buttonOf(record);
+      if (!row || row.style.display !== "") throw new Error("a message with text must show its copy row");
+      if (record.el.children.at(-1) !== row) throw new Error("the copy row must sit under the bubble/body");
+      if (!row.classes.has("oc-msg-actions") || button.tagName !== "button" || !button.classes.has("oc-msg-copy")) {
+        throw new Error("the copy row must hold the icon button");
+      }
+      if (button.attr["aria-label"] !== "Copy message" || button.attr.title !== "Copy") throw new Error("copy button labels");
+    }
+    for (const record of [tools, live]) {
+      if (record.copyRow.style.display !== "none" || record.copyable !== false) throw new Error("nothing to copy → hidden row");
+    }
+    expect(copyableMessageText(answer), "**Answer**\n\nTail.", "rendered answer");
+
+    // Streaming: thinking alone keeps the row hidden; the first text delta
+    // shows it, and it keeps tracking the part until it ends.
+    pane.messages.set("a3", live);
+    pane.beginStreamPart("a3", "reasoning", 0);
+    pane.appendStreamDelta("a3", "reasoning", "thinking");
+    if (live.copyRow.style.display !== "none") throw new Error("thinking alone must not show the copy row");
+    pane.beginStreamPart("a3", "text", 1);
+    pane.appendStreamDelta("a3", "text", "Str");
+    if (live.copyRow.style.display !== "" || live.copyable !== true) throw new Error("the first text delta must show the copy row");
+    expect(copyableMessageText(live), "Str", "streaming");
+    pane.endStreamPart("a3", "text", "Streamed.");
+    expect(copyableMessageText(live), "Streamed.", "after the part ends");
+
+    // Click: the clipboard gets exactly that text; the icon flips to a
+    // check and back.
+    const written = [];
+    const timers = [];
+    const globals = { navigator: { clipboard: { writeText: (t) => (written.push(t), Promise.resolve()) } }, window: { setTimeout: (fn) => (timers.push(fn), timers.length), clearTimeout() {} } };
+    const saved = Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+    for (const [name, value] of Object.entries(globals)) {
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    }
+    try {
+      const button = buttonOf(prompt);
+      for (const listener of button.listeners.click) listener();
+      await settle();
+      expect(written.join("|"), "the prompt", "clipboard");
+      if (!button.classes.has("is-copied") || button.attr["aria-label"] !== "Copied" || button.attr.title !== "Copied") {
+        throw new Error("the button must acknowledge the copy");
+      }
+      for (const listener of buttonOf(answer).listeners.click) listener();
+      await settle();
+      expect(written.join("|"), "the prompt|**Answer**\n\nTail.", "clipboard after the answer");
+      timers[0]();
+      if (button.classes.has("is-copied") || button.attr["aria-label"] !== "Copy message" || button.attr.title !== "Copy") {
+        throw new Error("the acknowledgement must revert");
+      }
+    } finally {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else delete globalThis[name];
+      }
+    }
   });
 
   // The toolbar's Tools button (spec/013 help + spec/018 sync tool): clicking

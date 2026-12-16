@@ -31,7 +31,7 @@ transcripts for OpenCode v1 / Claude Code / Codex / Cursor.
 | connectors | per-kind drivers (OpenCode v2/v1, Claude, Codex, Cursor) + `ConnectorRegistry` |
 | session notes | `SessionNotes` — vault files attached by `session:` frontmatter, Obsidian-semantics tags |
 | dashboard | `SessionsDashboard` (shared by view + embedded blocks), `SessionsDashboardChild` |
-| chat | `SessionChatPane` (host-agnostic chat Component), `SessionChatView` (tab shell), `SessionChatModal` (session dialogue, spec/020: open-in-tab handoff, in-place navigation history, composer stash), `renderDirectoryPicker` / `NewSessionView`, find-in-chat, approvals/questions, jump-to-latest, slash commands, `SessionEnvironmentModal`, MCP Apps (sandboxed view frames + `McpAppBridge`, spec/019) |
+| chat | `SessionChatPane` (host-agnostic chat Component), `SessionChatView` (tab shell), `SessionChatModal` (session dialogue, spec/020: open-in-tab handoff, in-place navigation history, composer stash), `renderDirectoryPicker` / `NewSessionView`, find-in-chat, approvals/questions, jump-to-latest, copy-message (`copyableMessageText` + `textPartSource`, spec/021), slash commands, `SessionEnvironmentModal`, MCP Apps (sandboxed view frames + `McpAppBridge`, spec/019) |
 | settings tab | connector cards |
 | authoring UI | `VibedBlockSuggest` (EditorSuggest), `VibedInsertModal`, `AgentReferenceFolderModal` |
 | plugin | command/view/protocol registration, listing/routing, `globalThis.vibed` API (version 4) |
