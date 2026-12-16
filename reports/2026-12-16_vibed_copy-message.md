@@ -69,6 +69,9 @@ exist yet (a position rule blanks the previous answer's button there).
   (the vault's dev clone: the four-file overlay over `65624fd`, as every
   previous install there). The vault's hot-reload plugin reloads vibed on
   the `main.js`/`styles.css` mtime change.
+- Released as 0.26.0: tag `0.26.0` → release workflow success; GitHub
+  release is Latest with `main.js`/`manifest.json`/`styles.css`
+  byte-identical to the tag.
 - Not yet verified by hand in Obsidian (stubbed DOM only) — see below.
 
 ## To check by hand
