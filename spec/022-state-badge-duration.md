@@ -1,6 +1,6 @@
 # spec/022 — State badges say how long
 
-Status: implemented (unreleased)
+Status: implemented (v0.27.0)
 
 ## Problem
 
